@@ -1,0 +1,36 @@
+:root {
+  --ink: #10261e; --soft: #4d6158; --green: #1f7a4d; --deep: #0f4a34; --mist: #eef3f0; --line: #d6e0da;
+  --mango: #f2b134; --red: #c23a31; --lot: #cfe3d6;
+  font-family: Overpass, "Helvetica Neue", Arial, sans-serif; color: var(--ink); line-height: 1.5; -webkit-text-size-adjust: 100%;
+}
+*, ::before, ::after { box-sizing: border-box; }
+body { margin: 0; background: #fff; }
+h1, h2, h3, p, dl, dd, ul, ol, figure { margin: 0; }
+ul, ol { padding: 0; list-style: none; }
+h1, h2, h3 { line-height: 1.15; text-wrap: balance; }
+a { color: var(--deep); text-underline-offset: 3px; }
+:focus-visible { outline: 3px solid var(--mango); outline-offset: 2px; }
+.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 18px; border: 1px solid var(--green); border-radius: 8px; background: var(--green); color: #fff; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
+.btn:hover { background: var(--deep); border-color: var(--deep); }
+.btn.quiet { background: #fff; color: var(--ink); border-color: var(--line); }
+.btn.quiet:hover { border-color: var(--ink); }
+.btn.danger { background: #fff; color: var(--red); border-color: var(--line); }
+.btn.danger:hover { border-color: var(--red); }
+.logo { display: inline-flex; align-items: center; gap: 9px; font-weight: 800; font-size: 20px; color: var(--ink); text-decoration: none; letter-spacing: -.01em; }
+.logo svg { width: 26px; height: 26px; flex: none; }
+.field { display: grid; gap: 6px; margin-bottom: 20px; }
+.field label { font-weight: 600; }
+.field .hint { color: var(--soft); font-size: 14px; }
+.field input:not([type=checkbox], [type=file]), .field select, .field textarea, .search input { width: 100%; min-height: 44px; padding: 9px 12px; border: 1px solid #9db0a5; border-radius: 8px; background: #fff; color: inherit; font: inherit; }
+.field input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--green); }
+.field.check { grid-template-columns: 20px 1fr; align-items: start; column-gap: 10px; }
+.field.check .hint, .field.check .errorlist { grid-column: 2; }
+.errorlist, .error { color: var(--red); font-weight: 600; font-size: 15px; }
+.narrow { width: min(440px, 100% - 40px); margin: 8vh auto; }
+.narrow h1 { font-size: 30px; margin: 32px 0 8px; }
+.narrow > p { color: var(--soft); margin-bottom: 26px; }
+.narrow form .btn { width: 100%; }
+.address { display: flex; align-items: center; border: 1px solid #9db0a5; border-radius: 8px; background: #fff; overflow: hidden; }
+.address:focus-within { outline: 3px solid var(--mango); outline-offset: 2px; }
+.field .address input:not([type=checkbox], [type=file]), .address input { border: 0; outline: 0; border-radius: 0; flex: 1; min-width: 0; min-height: 44px; padding: 9px 0 9px 12px; font: inherit; }
+.address span { padding-right: 12px; color: var(--soft); white-space: nowrap; }

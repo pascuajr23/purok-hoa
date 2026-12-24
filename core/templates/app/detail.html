@@ -1,0 +1,30 @@
+{% extends "app/base.html" %}{% load hoa %}
+{% block heading %}{{ obj }}{% endblock %}
+{% block main %}
+<div class="head"><div><p><a href="/m/{{ mod.key }}/">{{ mod.title }}</a></p><h1>{{ obj }}</h1></div>
+  <div class="actions">
+    {% if mod.key == "units" %}<a class="btn quiet" href="/statement/{{ obj.pk }}/">Statement of account</a><a class="btn quiet" href="/m/payments/new/?unit={{ obj.pk }}">Record payment</a>{% endif %}
+    {% if mod.key == "residents" and obj.is_current and obj.kind != "household" %}<form method="post" action="/residents/{{ obj.pk }}/invite/">{% csrf_token %}<button class="btn quiet">{% if obj.user %}Send new sign-in link{% else %}Invite to portal{% endif %}</button></form>{% endif %}
+    {% if mod.key == "amenities" %}<a class="btn" href="/m/bookings/new/?amenity={{ obj.pk }}">Book this</a>{% endif %}
+    {% if can_cancel %}<form method="post" action="cancel/">{% csrf_token %}<button class="btn quiet">Cancel {{ mod.singular }}</button></form>{% endif %}
+    {% if can_edit %}<a class="btn quiet" href="edit/">Edit</a>{% endif %}
+    {% if can_manage and mod.can_delete %}<form method="post" action="delete/" onsubmit="return confirm('Delete this {{ mod.singular }}? This can\'t be undone.')">{% csrf_token %}<button class="btn danger">Delete</button></form>{% endif %}
+  </div>
+</div>
+{% if mod.key == "passes" and obj.status != "cancelled" %}
+<div class="qr">{{ qr }}<p class="code">{{ obj.code }}</p></div>
+<p style="margin-bottom:24px;max-width:52ch">Send your visitor a screenshot of this code. The guard scans it or types it in at the gate.</p>
+{% endif %}
+{% if mod.key == "polls" %}{% include "app/poll.html" %}{% endif %}
+<dl class="facts">
+  {% if mod.key == "units" %}<dt>Balance</dt><dd><strong>{{ balance|peso }}</strong></dd>{% endif %}
+  {% for n in names %}{% with x=obj|cell:n %}{% if x.value != "" and n != "options" %}<dt>{{ x.label }}</dt><dd>{% if x.kind == "file" %}<a href="file/{{ n }}/">Download</a>{% elif x.kind == "status" %}<span class="badge {{ x.raw|tone }}">{{ x.value }}</span>{% else %}{{ x.value }}{% endif %}</dd>{% endif %}{% endwith %}{% endfor %}
+  {% if mod.key == "passes" %}{% if obj.time_in %}<dt>Arrived</dt><dd>{{ obj.time_in|date:"M j, g:i A" }}</dd>{% endif %}{% if obj.time_out %}<dt>Left</dt><dd>{{ obj.time_out|date:"M j, g:i A" }}</dd>{% endif %}{% endif %}
+  {% if user.manages and obj.created_by %}<dt>Added by</dt><dd>{{ obj.created_by }}, {{ obj.created_at|date:"M j, Y" }}</dd>{% endif %}
+</dl>
+{% for m, rows in related %}<section style="margin-top:40px"><h2>{{ m.title }}</h2><ul class="rows">
+  {% for r in rows %}<li><a href="/m/{{ m.key }}/{{ r.pk }}/">{{ r }}</a></li>{% empty %}<li>None recorded.</li>{% endfor %}</ul>
+  <p style="margin-top:10px"><a href="/m/{{ m.key }}/new/?unit={{ obj.pk }}">Add {{ m.singular }}</a></p></section>{% endfor %}
+{% if mod.key == "amenities" %}<section style="margin-top:40px"><h2>Already booked</h2><ul class="rows">
+  {% for b in booked %}<li>{{ b.date|date:"D, M j" }}, {{ b.start|time:"g:i A" }} to {{ b.end|time:"g:i A" }}</li>{% empty %}<li>Every date is free.</li>{% endfor %}</ul></section>{% endif %}
+{% endblock %}

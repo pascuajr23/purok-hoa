@@ -1,0 +1,29 @@
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment: { POSTGRES_DB: hoa, POSTGRES_USER: hoa, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set it in .env}" }
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U hoa"], interval: 5s, retries: 20 }
+  web: &app
+    build: .
+    image: hoa-solutions
+    restart: unless-stopped
+    env_file: .env
+    environment: { POSTGRES_HOST: db }
+    volumes: [media:/data/media]
+    depends_on: { db: { condition: service_healthy } }
+    healthcheck: { test: ["CMD", "python", "-c", "import socket; socket.create_connection(('localhost', 8000), 3)"], interval: 10s, start_period: 60s }
+  worker:
+    <<: *app
+    command: python manage.py worker
+    healthcheck: { disable: true }
+    depends_on: { web: { condition: service_healthy } }
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment: { ROOT_DOMAIN: "${ROOT_DOMAIN:?set it in .env}" }
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy:/data"]
+    depends_on: [web]
+volumes: { db: {}, media: {}, caddy: {} }

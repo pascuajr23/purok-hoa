@@ -1,0 +1,8 @@
+{% extends "app/base.html" %}{% load hoa %}
+{% block heading %}{{ p.visitor }}{% endblock %}
+{% block main %}
+<div class="head"><div><p><a href="/gate/">Gate</a></p><h1>{{ p.visitor }}</h1></div><span class="badge {{ p.status|tone }}">{{ p.get_status_display }}</span></div>
+{% if problem %}<div class="note error" role="alert">{{ problem }}</div>{% endif %}
+<dl class="facts"><dt>Visiting</dt><dd>{{ p.unit }}{% if p.unit.street %}, {{ p.unit.street }}{% endif %}</dd><dt>Date</dt><dd>{{ p.date|date:"F j, Y" }}</dd>{% if p.purpose %}<dt>Purpose</dt><dd>{{ p.purpose }}</dd>{% endif %}{% if p.plate %}<dt>Plate</dt><dd>{{ p.plate }}</dd>{% endif %}{% if p.time_in %}<dt>Arrived</dt><dd>{{ p.time_in|date:"M j, g:i A" }}</dd>{% endif %}{% if p.time_out %}<dt>Left</dt><dd>{{ p.time_out|date:"M j, g:i A" }}</dd>{% endif %}</dl>
+{% if not problem and p.status != "left" %}<form method="post" style="margin-top:28px">{% csrf_token %}{% if p.status == "expected" %}<button class="btn" name="move" value="in">Let in</button>{% else %}<button class="btn" name="move" value="out">Mark as left</button>{% endif %}</form>{% endif %}
+{% endblock %}

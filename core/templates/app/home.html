@@ -1,0 +1,12 @@
+{% extends "app/base.html" %}{% load hoa %}
+{% block heading %}Home{% endblock %}
+{% block main %}
+<div class="head"><h1>Hi, {{ user.first_name|default:user }}</h1><div class="actions"><a class="btn quiet" href="/m/complaints/new/">File a complaint</a><a class="btn quiet" href="/m/passes/new/">Expect a visitor</a></div></div>
+{% for u in units %}<div class="due"><div>{{ u }}<strong>{{ u.balance|peso }}</strong>{% if u.balance > 0 %}Total to pay{% elif u.balance < 0 %}Paid in advance{% else %}All paid. Thank you.{% endif %}</div>
+  <div class="actions"><a class="btn quiet" href="/statement/{{ u.pk }}/">See statement</a><a class="btn" href="/m/payments/new/?unit={{ u.pk }}">Send a payment</a></div></div>{% endfor %}
+{% for p in pending %}<div class="note">Your payment of {{ p.amount|peso }} for {{ p.unit }} is being checked.</div>{% endfor %}
+<div class="cols" style="margin-top:36px">
+  <section><h2>Announcements</h2><ul class="rows">{% for a in news %}<li><a href="/m/announcements/{{ a.pk }}/"><strong>{{ a.title }}</strong></a><p>{{ a.body|truncatewords:30 }}</p></li>{% empty %}<li>No announcements yet.</li>{% endfor %}</ul></section>
+  <section><h2>Expected visitors</h2><ul class="rows">{% for p in passes %}<li class="split"><a href="/m/passes/{{ p.pk }}/">{{ p.visitor }}</a><span>{{ p.date|date:"M j" }}</span></li>{% empty %}<li>No visitors expected.</li>{% endfor %}</ul>
+  {% if polls %}<h2 style="margin-top:32px">Open for voting</h2><ul class="rows">{% for p in polls %}<li><a href="/m/polls/{{ p.pk }}/">{{ p.question }}</a><p>Until {{ p.closes|date:"F j" }}</p></li>{% endfor %}</ul>{% endif %}</section>
+</div>{% endblock %}

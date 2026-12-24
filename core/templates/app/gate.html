@@ -1,0 +1,9 @@
+{% extends "app/base.html" %}{% load hoa %}
+{% block heading %}Gate{% endblock %}
+{% block main %}
+<div class="head"><h1>Gate</h1><a class="btn" href="/m/passes/new/">Log a walk-in visitor</a></div>
+<form class="search" role="search" action="/gate/"><input type="search" name="q" value="{{ q }}" aria-label="Pass code, visitor or plate" placeholder="Pass code, visitor or plate"><button class="btn">Find</button></form>
+{% if vehicles %}<section style="margin-bottom:32px"><h2>Registered vehicles</h2><ul class="rows">{% for v in vehicles %}<li class="split"><span><strong>{{ v.plate }}</strong> {{ v.make }} {{ v.color }}</span><span>{{ v.unit }}{% if v.sticker %}, sticker {{ v.sticker }}{% endif %}</span></li>{% endfor %}</ul></section>{% endif %}
+<section><h2>{% if q %}Passes for today{% else %}Today's visitors{% endif %}</h2>
+{% if passes %}<div class="scroll"><table><thead><tr><th>Visitor</th><th>Visiting</th><th>Plate</th><th>Purpose</th><th>Status</th></tr></thead><tbody>{% for p in passes %}<tr><td><a href="/gate/{{ p.code }}/">{{ p.visitor }}</a></td><td>{{ p.unit }}</td><td>{{ p.plate }}</td><td>{{ p.purpose }}</td><td><span class="badge {{ p.status|tone }}">{{ p.get_status_display }}</span></td></tr>{% endfor %}</tbody></table></div>
+{% else %}<p class="empty">{% if q %}No pass for today matches “{{ q }}”.{% else %}No visitors expected today.{% endif %}</p>{% endif %}</section>{% endblock %}

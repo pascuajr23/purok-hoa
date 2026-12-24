@@ -1,0 +1,2 @@
+{% extends "app/base.html" %}{% block heading %}Association settings{% endblock %}
+{% block main %}<div class="head"><div><h1>Association settings</h1><p>Your address is {{ org.host }}</p></div></div><form class="form" method="post">{% csrf_token %}{% include "fields.html" %}<button class="btn">Save settings</button></form>{% endblock %}

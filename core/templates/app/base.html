@@ -1,0 +1,25 @@
+{% extends "base.html" %}{% load static %}
+{% block title %}{% block heading %}{% endblock %} | {{ org.name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{% static 'app.css' %}">{% endblock %}
+{% block body %}
+<div class="shell">
+  <nav class="side" aria-label="Main">
+    <a class="logo" href="/">{% include "logo.html" %}{{ org.name }}</a>
+    <details open id="menu"><summary>Menu</summary>
+    {% for group, links in nav %}<h2>{{ group }}</h2>
+      {% for url, label in links %}<a href="{{ url }}"{% if request.path == url or url != "/" and url in request.path %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+    {% endfor %}
+    </details>
+    <script>if (matchMedia("(max-width: 860px)").matches) document.getElementById("menu").open = false</script>
+  </nav>
+  <main>
+    <div class="top">
+      <a href="/inbox/">Messages{% if unread %} <span class="count">{{ unread }}</span>{% endif %}</a>
+      <span>{{ user }}</span>
+      <form method="post" action="/logout/">{% csrf_token %}<button class="link">Sign out</button></form>
+    </div>
+    {% for m in messages %}<div class="note {{ m.tags }}" role="status">{{ m }}</div>{% endfor %}
+    {% block main %}{% endblock %}
+  </main>
+</div>
+{% endblock %}

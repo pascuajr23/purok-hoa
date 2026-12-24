@@ -1,0 +1,8 @@
+{% extends "app/base.html" %}
+{% block heading %}{% if obj %}Edit {{ obj }}{% elif mod.key == "payments" and not user.manages %}Send a payment{% else %}Add {{ mod.singular }}{% endif %}{% endblock %}
+{% block main %}
+<div class="head"><h1>{% if obj %}Edit {{ obj }}{% elif mod.key == "payments" and not user.manages %}Send a payment{% else %}Add {{ mod.singular }}{% endif %}</h1></div>
+{% if mod.key == "payments" and not user.manages %}<div class="note" style="max-width:560px"><strong>How to pay</strong><br>{{ org.payment_instructions|default:"Ask your HOA office where to send payments."|linebreaksbr }}<br>Then fill this in so the treasurer can match it. This form doesn't move any money.</div>{% endif %}
+<form class="form" method="post" enctype="multipart/form-data">{% csrf_token %}{% include "fields.html" %}
+  <div class="actions"><button class="btn">{% if obj %}Save changes{% elif mod.key == "payments" and not user.manages %}Send for checking{% else %}Save {{ mod.singular }}{% endif %}</button><a class="btn quiet" href="{% if obj %}../{% else %}/m/{{ mod.key }}/{% endif %}">Cancel</a></div>
+</form>{% endblock %}

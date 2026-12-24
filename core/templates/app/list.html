@@ -1,0 +1,26 @@
+{% extends "app/base.html" %}{% load hoa %}
+{% block heading %}{{ mod.title }}{% endblock %}
+{% block main %}
+<div class="head"><h1>{{ mod.title }}</h1>
+  <div class="actions">
+    {% if user.manages and page.paginator.count %}<a class="btn quiet" href="?export=1&q={{ q|urlencode }}&status={{ status|urlencode }}">Download CSV</a>{% endif %}
+    {% if mod.key == "charges" %}
+    <form method="post" action="/billing/run/">{% csrf_token %}<input type="hidden" name="what" value="penalties"><button class="btn quiet">Add penalties</button></form>
+    <form method="post" action="/billing/run/">{% csrf_token %}<button class="btn quiet">Bill this month's dues</button></form>
+    {% endif %}
+    {% if can_create %}<a class="btn" href="new/">{% if mod.key == "payments" and not user.manages %}Send a payment{% else %}Add {{ mod.singular }}{% endif %}</a>{% endif %}
+  </div>
+</div>
+{% if mod.search %}<form class="search" role="search"><input type="search" name="q" value="{{ q }}" aria-label="Search {{ mod.title|lower }}" placeholder="Search"><button class="btn quiet">Search</button></form>{% endif %}
+{% if statuses %}<div class="tabs"><a href="?q={{ q|urlencode }}"{% if not status %} aria-current="true"{% endif %}>All</a>{% for v, l in statuses %}<a href="?status={{ v }}&q={{ q|urlencode }}"{% if status == v %} aria-current="true"{% endif %}>{{ l }}</a>{% endfor %}</div>{% endif %}
+{% if page.object_list %}
+<div class="scroll"><table>
+  <thead><tr>{% for l in labels %}<th scope="col"{% if l == "amount" or l == "fine" or l == "bond amount" or l == "estimated cost" or l == "fee per booking" %} class="num"{% endif %}>{{ l }}</th>{% endfor %}</tr></thead>
+  <tbody>{% for o in page %}<tr>{% for c in mod.columns %}{% with x=o|cell:c %}
+    <td{% if x.kind == "money" %} class="num"{% endif %}>{% if forloop.first %}<a href="/m/{{ mod.key }}/{{ o.pk }}/">{{ x.value }}</a>{% elif x.kind == "status" %}<span class="badge {{ x.raw|tone }}">{{ x.value }}</span>{% else %}{{ x.value }}{% endif %}</td>{% endwith %}{% endfor %}</tr>{% endfor %}</tbody>
+</table></div>
+{% if page.has_other_pages %}<div class="actions" style="margin-top:20px">
+  {% if page.has_previous %}<a class="btn quiet" href="?page={{ page.previous_page_number }}&q={{ q|urlencode }}&status={{ status }}">Previous</a>{% endif %}
+  {% if page.has_next %}<a class="btn quiet" href="?page={{ page.next_page_number }}&q={{ q|urlencode }}&status={{ status }}">Next</a>{% endif %}</div>{% endif %}
+{% else %}<p class="empty">{% if q or status %}Nothing matches. Try a different search or filter.{% elif user.manages or can_create %}{{ mod.empty }}{% else %}Nothing here yet.{% endif %}</p>{% endif %}
+{% endblock %}

@@ -1,0 +1,5 @@
+{% extends "app/base.html" %}{% block heading %}Import{% endblock %}
+{% block main %}<div class="head"><div><h1>Import units and homeowners</h1><p>Bring your current list over from Excel in one go.</p></div><a class="btn quiet" href="?template=1">Download template</a></div>
+{% if errors %}<div class="note error" role="alert"><strong>Nothing was imported. Fix these rows and upload again:</strong><ul>{% for e in errors|slice:":20" %}<li>{{ e }}</li>{% endfor %}</ul>{% if errors|length > 20 %}and {{ errors|length|add:"-20" }} more{% endif %}</div>{% endif %}
+<p style="max-width:62ch;margin-bottom:24px">Columns: {{ columns|join:", " }}. Only block and lot are required. Leave monthly_dues blank to use the association's rate. Importing doesn't email anyone.</p>
+<form class="form" method="post" enctype="multipart/form-data">{% csrf_token %}{% include "fields.html" %}<button class="btn">Import units</button></form>{% endblock %}

@@ -1,0 +1,10 @@
+{% extends "app/base.html" %}{% load hoa %}
+{% block heading %}Financial report {{ year }}{% endblock %}
+{% block main %}
+<div class="print-only"><strong>{{ org.name }}</strong></div>
+<div class="head"><h1>Financial report, {{ year }}</h1><div class="actions"><a class="btn quiet" href="?year={{ prev }}">{{ prev }}</a>{% if next %}<a class="btn quiet" href="?year={{ next }}">{{ next }}</a>{% endif %}<a class="btn quiet" href="?year={{ year }}&export=1">Download CSV</a><button class="btn" onclick="print()">Print or save as PDF</button></div></div>
+<div class="scroll"><table><thead><tr><th>Month</th><th class="num">Billed</th><th class="num">Collected</th><th class="num">Expenses</th><th class="num">Net</th></tr></thead>
+<tbody>{% for m in months %}<tr><td>{{ m.month|date:"F" }}</td><td class="num">{{ m.billed|peso }}</td><td class="num">{{ m.collected|peso }}</td><td class="num">{{ m.spent|peso }}</td><td class="num">{{ m.net|peso }}</td></tr>{% endfor %}</tbody>
+<tfoot><tr><td>Total</td><td class="num">{{ totals.billed|peso }}</td><td class="num">{{ totals.collected|peso }}</td><td class="num">{{ totals.spent|peso }}</td><td class="num">{{ totals.net|peso }}</td></tr></tfoot></table></div>
+<section style="max-width:520px;margin-top:40px"><h2>Where the money went</h2><table><tbody>{% for c, t in cats %}<tr><td>{{ c }}</td><td class="num">{{ t|peso }}</td></tr>{% empty %}<tr><td>No expenses recorded this year.</td></tr>{% endfor %}</tbody></table></section>
+{% endblock %}

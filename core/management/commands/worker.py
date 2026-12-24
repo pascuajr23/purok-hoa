@@ -1,0 +1,44 @@
+import logging
+import time
+
+from django.core.management.base import BaseCommand
+from django.db import close_old_connections
+from django.utils import timezone
+
+from core.billing import apply_penalties, generate_dues
+from core.models import Org
+from core.notify import deliver
+
+log = logging.getLogger(__name__)
+
+
+def bill_all():
+    for org in Org.objects.filter(auto_billing=True):
+        if org.is_open:
+            try:
+                generate_dues(org, timezone.localdate())
+                apply_penalties(org)
+            except Exception:  # one association's bad data must not stop the others
+                log.exception("Billing failed for %s", org.slug)
+
+
+class Command(BaseCommand):
+    help = "Sends queued email and SMS every minute, and runs automatic billing every hour."
+
+    def add_arguments(self, parser):
+        parser.add_argument("--once", action="store_true")
+
+    def handle(self, once, **kw):
+        tick = 0
+        while True:
+            close_old_connections()
+            try:
+                if tick % 60 == 0:
+                    bill_all()  # safe to repeat: a month can only be billed once
+                deliver()
+            except Exception:
+                log.exception("Worker pass failed")
+            if once:
+                return
+            tick += 1
+            time.sleep(60)
