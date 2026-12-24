@@ -15,8 +15,8 @@ SITE_PORT = env("SITE_PORT", ":8000" if DEBUG else "")
 CONTACT_EMAIL = env("CONTACT_EMAIL", f"hello@{ROOT_DOMAIN}")
 TRIAL_DAYS = int(env("TRIAL_DAYS", "30"))
 
-# "web" is the container name Caddy uses to ask whether a subdomain may get a certificate.
-INTERNAL_HOST = "web"
+# The host Caddy uses to ask whether a subdomain may get a certificate: the container name, or this server's address if Caddy runs elsewhere.
+INTERNAL_HOST = env("INTERNAL_HOST", "web")
 ALLOWED_HOSTS = [ROOT_DOMAIN, f".{ROOT_DOMAIN}", INTERNAL_HOST]
 
 INSTALLED_APPS = [
