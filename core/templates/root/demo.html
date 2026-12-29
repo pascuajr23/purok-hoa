@@ -1,2 +1,0 @@
-{% extends "base.html" %}{% block title %}Book a demo | {{ SITE_NAME }}{% endblock %}
-{% block body %}<main class="narrow"><a class="logo" href="/">{% include "logo.html" %}{{ SITE_NAME }}</a><h1>Book a demo</h1><p>Tell us about your association and we'll write back to set a time.</p><form method="post">{% csrf_token %}{% include "fields.html" %}<button class="btn">Book a demo</button></form></main>{% endblock %}

@@ -10,13 +10,14 @@ from django.contrib.auth.views import PasswordResetConfirmView
 from django.core.cache import cache
 from django.core.mail import send_mail
 from django.http import Http404, HttpResponse
-from django.shortcuts import redirect, render
+from django.shortcuts import redirect
 from django.urls import reverse
 from django.utils.encoding import force_bytes
 from django.utils.http import url_has_allowed_host_and_scheme, urlsafe_base64_encode
 
 from .forms import DemoForm, EmailForm, LoginForm
 from .models import Org
+from .pages import form_json, message_page, page
 
 User = get_user_model()
 log = logging.getLogger(__name__)
@@ -31,31 +32,37 @@ def throttled(name, request, limit, who=""):
     return count > limit
 
 
-def send_access_link(user, intro):
-    """Emails a one-time link to set a password. It also proves the address is theirs."""
+def access_link(user):
+    """A one-time link to set a password and sign in. Whoever has it can use it, so show it only to people who may."""
     path = reverse("set_password", urlconf="config.urls_tenant",
                    kwargs={"uidb64": urlsafe_base64_encode(force_bytes(user.pk)), "token": default_token_generator.make_token(user)})
+    return f"{user.org.url}{path}"
+
+
+def send_access_link(user, intro):
+    """Emails the link. Opening it also proves the address is theirs."""
     send_mail(f"Set your password for {user.org}".replace("\n", " ").replace("\r", " "),
-              f"Hi {user},\n\n{intro}\n\nSet your password here. The link works for 3 days:\n{user.org.url}{path}\n\nAfter that, sign in any time at {user.org.url}\n",
+              f"Hi {user},\n\n{intro}\n\nSet your password here. The link works for 3 days:\n{access_link(user)}\n\nAfter that, sign in any time at {user.org.url}\n",
               None, [user.email])
 
 
-def invite(org, name, email, role):
-    """Returns the member account for this email, creating and emailing it if needed."""
+def invite(org, name, email, role, password=""):
+    """Returns the member account for this email, creating it if needed. Emails a link unless a password was given."""
     user = User.objects.filter(username=User.username_for(org, email)).first()
     if user:
         return user, False
     user = User(org=org, email=email, first_name=name[:150], role=role)
-    user.set_unusable_password()
+    user.set_password(password or None)
     user.save()
-    send_access_link(user, f"You now have an account on the {org} portal.")
+    if not password:
+        send_access_link(user, f"You now have an account on the {org} portal.")
     return user, True
 
 
 # --- main site ---
 
 def landing(request):
-    return render(request, "root/landing.html")
+    return page(request, "Landing", {"trial": settings.TRIAL_DAYS}, entry="site")
 
 
 def book_demo(request):
@@ -72,11 +79,11 @@ def book_demo(request):
             except OSError:
                 log.exception("Demo request %s is saved, but the email about it failed", d.pk)
             return redirect("demo_done")
-    return render(request, "root/demo.html", {"form": form})
+    return page(request, "Plain", {"heading": "Book a demo", "text": "Tell us about your association and we'll write back to set a time.", "form": form_json(form), "submit": "Book a demo"}, title="Book a demo", entry="site")
 
 
 def demo_done(request):
-    return render(request, "root/demo_done.html")
+    return message_page(request, "We got your request", "We'll email you to confirm a time for your demo.", link=["/", "Back to the main page"])
 
 
 def find_org(request):
@@ -87,7 +94,7 @@ def find_org(request):
         if org:
             return redirect(f"{org.url}/login/")
         error = "No association uses that address. Check the spelling, or ask your HOA office."
-    return render(request, "root/find.html", {"error": error})
+    return page(request, "Find", {"error": error}, title="Find your association", entry="site")
 
 
 def tls_check(request):
@@ -113,7 +120,8 @@ def login_view(request):
             return redirect(next_url if safe else "/")
         else:
             form.add_error(None, "That email and password don't match. Try again or reset your password.")
-    return render(request, "app/login.html", {"form": form, "next": request.POST.get("next") or request.GET.get("next", "")})
+    return page(request, "Login", {"heading": "Sign in", "text": "For homeowners, officers, cashiers and guards.", "form": form_json(form), "forgot": True,
+                                   "next": request.POST.get("next") or request.GET.get("next", "")}, title="Sign in")
 
 
 def forgot(request):
@@ -124,11 +132,10 @@ def forgot(request):
             send_access_link(user, "Someone asked to reset your password. If it wasn't you, ignore this email.")
         messages.success(request, "If that email has an account, a link is on its way.")
         return redirect("login")
-    return render(request, "app/forgot.html", {"form": form})
+    return page(request, "Plain", {"heading": "Reset your password", "text": "We'll email you a link to set a new one.", "form": form_json(form), "submit": "Send link"}, title="Reset password")
 
 
 class SetPassword(PasswordResetConfirmView):
-    template_name = "app/set_password.html"
     success_url = "/"
     post_reset_login = True
 
@@ -137,3 +144,9 @@ class SetPassword(PasswordResetConfirmView):
         if user and user.org_id != self.request.org.pk:
             raise Http404
         return user if user and user.is_active else None
+
+    def render_to_response(self, context, **kwargs):
+        if not context["validlink"]:
+            return page(self.request, "Message", {"heading": "This link has expired", "text": "Links work once, for 3 days.", "link": ["/forgot/", "Get a new link"]}, title="Link expired")
+        return page(self.request, "Plain", {"heading": "Set your password", "text": "You'll be signed in right after.", "form": form_json(context["form"]),
+                                            "submit": "Save password and sign in"}, title="Set password")

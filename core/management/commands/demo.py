@@ -15,7 +15,7 @@ PEOPLE = ["Reyes", "Santos", "Cruz", "Bautista", "Ocampo", "Garcia", "Mendoza", 
 
 
 class Command(BaseCommand):
-    help = "Creates a sample association at demo.<domain>. Accounts: admin@, guard@ and owner@example.com. Development only."
+    help = "Creates a sample association at demo.<domain>. Accounts: admin@, cashier@, collector@, guard@ and owner@example.com. Development only."
 
     @transaction.atomic
     def handle(self, **kw):
@@ -26,8 +26,10 @@ class Command(BaseCommand):
         now = timezone.localdate()
         org = m.Org.objects.create(name="Sampaguita Village HOA", slug="demo", default_dues=500, penalty_rate=2, status="active", share_finances=True,
                                    payment_instructions="GCash 0900 000 0000 (sample number)\nor pay at the clubhouse office.")
+        m.VisitorType.seed(org)
+        m.VisitorType.objects.filter(org=org, name="Delivery rider").update(fee=20)
         users = {}
-        for role, name in (("admin", "Liza Manalo"), ("guard", "Ramon Cruz"), ("resident", "Ana Reyes")):
+        for role, name in (("admin", "Liza Manalo"), ("cashier", "Joy Santos"), ("collector", "Noel Dizon"), ("guard", "Ramon Cruz"), ("resident", "Ana Reyes")):
             email = {"resident": "owner"}.get(role, role) + "@example.com"
             users[role] = m.User(org=org, email=email, first_name=name, role=role)
             users[role].set_password(PASSWORD)
@@ -35,8 +37,13 @@ class Command(BaseCommand):
         units = []
         for i, name in enumerate(PEOPLE):
             u = m.Unit.objects.create(org=org, block=str(i // 8 + 1), lot=str(i % 8 + 1), lot_area=100 + i * 5, street=["Sampaguita St.", "Narra St.", "Ilang-Ilang St."][i // 8])
-            m.Resident.objects.create(org=org, unit=u, name="Ana Reyes" if i == 0 else f"{name} family", email="owner@example.com" if i == 0 else "",
+            head = m.Resident.objects.create(org=org, unit=u, name="Ana Reyes" if i == 0 else f"{name} family", email="owner@example.com" if i == 0 else "",
                                       phone="09000000000", user=users["resident"] if i == 0 else None)
+            if i % 3 == 0:
+                m.Resident.objects.create(org=org, unit=u, name=f"Mia {name}", kind="household", relationship="Daughter")
+            if i % 4 != 3:
+                m.Vehicle.objects.create(org=org, unit=u, resident=head if i % 5 else None, plate=f"NGA{1000 + i * 37}", make=["Toyota Vios", "Honda Click", "Mitsubishi L300"][i % 3],
+                                         kind=["car", "motorcycle", "van"][i % 3], status="approved")
             units.append(u)
         for back in range(4, -1, -1):
             y, mo = divmod(now.year * 12 + now.month - 1 - back, 12)
@@ -63,6 +70,9 @@ class Command(BaseCommand):
         for i, u in enumerate(units[1:12]):
             m.Vote.objects.create(org=org, poll=poll, unit=u, choice=poll.choices[[0, 0, 2, 1][i % 4]])
         m.Document.objects.create(org=org, title="Annual general assembly", kind="minutes", summary="Approved the budget and the garden fund.")
+        m.Event.objects.create(org=org, title="General assembly", date=now + timedelta(days=20), start="09:00", place="Clubhouse")
+        m.Contact.objects.create(org=org, name="Barangay hall", service="Barangay", phone="000 0000 (sample)")
+        m.Incident.objects.create(org=org, title="Gate 2 lock is stuck", kind="patrol", location="Gate 2", details="Noted at 2 AM. Needs oil or a new padlock.", created_by=users["guard"])
         m.BoardMember.objects.create(org=org, name="Liza Manalo", position="President")
         m.Bond.objects.create(org=org, unit=units[9], project="Second floor extension", contractor="Local builder", amount=20000, status="inspection")
         m.WorkOrder.objects.create(org=org, title="Repaint pedestrian lanes", location="Main gate", cost=3500)

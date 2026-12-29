@@ -6,3 +6,8 @@ media
 staticfiles
 **/__pycache__
 .claude
+
+node_modules
+**/node_modules
+frontend/.ssr
+core/static/dist

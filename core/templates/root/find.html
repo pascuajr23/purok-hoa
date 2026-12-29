@@ -1,3 +1,0 @@
-{% extends "base.html" %}{% block title %}Sign in | {{ SITE_NAME }}{% endblock %}
-{% block body %}<main class="narrow"><a class="logo" href="/">{% include "logo.html" %}{{ SITE_NAME }}</a><h1>Find your association</h1><p>Each association signs in at its own address.</p>
-<form method="post">{% csrf_token %}<div class="field"><label for="slug">Association address</label><div class="address"><input id="slug" name="slug" required autofocus autocapitalize="none" spellcheck="false"><span>.{{ ROOT_DOMAIN }}</span></div>{% if error %}<span class="error" role="alert">{{ error }}</span>{% endif %}</div><button class="btn">Continue to sign in</button></form></main>{% endblock %}

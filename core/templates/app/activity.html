@@ -1,5 +1,0 @@
-{% extends "app/base.html" %}{% block heading %}Activity log{% endblock %}
-{% block main %}<div class="head"><div><h1>Activity log</h1><p>Every change officers, guards and homeowners make. Nobody can edit this list.</p></div></div>
-{% if failed %}<section style="margin-bottom:40px"><h2>Messages that failed to send</h2><ul class="rows">{% for n in failed %}<li>{{ n.title }} to {{ n.email|default:n.phone }}</li>{% endfor %}</ul></section>{% endif %}
-<ul class="rows">{% for a in page %}<li class="split"><span>{{ a.action }}</span><span style="text-align:right">{{ a.user|default:"Removed account" }}<br>{{ a.at|date:"M j, g:i A" }}</span></li>{% empty %}<li>No activity yet.</li>{% endfor %}</ul>
-<div class="actions" style="margin-top:20px">{% if page.has_previous %}<a class="btn quiet" href="?page={{ page.previous_page_number }}">Newer</a>{% endif %}{% if page.has_next %}<a class="btn quiet" href="?page={{ page.next_page_number }}">Older</a>{% endif %}</div>{% endblock %}

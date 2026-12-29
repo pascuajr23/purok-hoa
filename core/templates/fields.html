@@ -1,9 +1,0 @@
-{% if form.non_field_errors %}<div class="note error" role="alert">{% for e in form.non_field_errors %}{{ e }} {% endfor %}</div>{% endif %}
-{% for f in form.hidden_fields %}{{ f }}{% endfor %}
-{% for f in form.visible_fields %}
-<div class="field{% if f.widget_type == 'checkbox' %} check{% endif %}">
-  {% if f.widget_type == 'checkbox' %}{{ f }}{{ f.label_tag }}{% else %}<label for="{{ f.id_for_label }}">{{ f.label }}{% if not f.field.required %} <span class="hint">(optional)</span>{% endif %}</label>{{ f }}{% endif %}
-  {% if f.help_text %}<span class="hint" id="{{ f.auto_id }}_helptext">{{ f.help_text }}</span>{% endif %}
-  {{ f.errors }}
-</div>
-{% endfor %}

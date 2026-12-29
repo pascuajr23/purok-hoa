@@ -1,0 +1,18 @@
+{% load static %}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% if page.title %}{{ page.title }} | {% endif %}{{ page.shell.org|default:SITE_NAME }}</title>
+{% if page.component == "Landing" %}<meta name="description" content="Dues, homeowner records, complaints, gate passes and voting for Philippine homeowners associations, on your own web address.">{% endif %}
+<meta name="theme-color" content="#0f4a34">
+<link rel="icon" href="{% static 'icon.svg' %}">
+{% for f in assets.fonts %}<link rel="preload" href="/static/dist/{{ f }}" as="font" type="font/woff2" crossorigin>{% endfor %}
+{% for f in assets.css %}<link rel="stylesheet" href="/static/dist/{{ f }}">{% endfor %}
+{% for f in assets.preload %}<link rel="modulepreload" href="/static/dist/{{ f }}">{% endfor %}
+{{ page|json_script:"page" }}
+{% if assets.js %}<script type="module" src="/static/dist/{{ assets.js }}"></script>{% endif %}
+</head>
+<body><div id="root">{{ html|safe }}</div>
+<noscript><p style="padding:24px">This page needs JavaScript. Turn it on in your browser and reload.</p></noscript></body>
+</html>

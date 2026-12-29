@@ -1,4 +1,0 @@
-{% extends "base.html" %}{% block title %}Sign in | {{ org.name }}{% endblock %}
-{% block body %}<main class="narrow"><a class="logo" href="/">{% include "logo.html" %}{{ org.name }}</a><h1>Sign in</h1><p>For homeowners, officers and guards.</p>
-{% for m in messages %}<p role="status">{{ m }}</p>{% endfor %}
-<form method="post">{% csrf_token %}<input type="hidden" name="next" value="{{ next }}">{% include "fields.html" %}<button class="btn">Sign in</button></form><p style="margin-top:20px"><a href="/forgot/">Forgot your password?</a></p></main>{% endblock %}

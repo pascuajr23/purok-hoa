@@ -11,8 +11,8 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from . import billing
-from .models import Amenity, AuditLog, Booking, Charge, Complaint, DemoRequest, Document, GatePass, Notification, Org, Payment, Poll, Resident, Unit, User, Vehicle, Violation, Vote
 from .modules import MODULES
+from .models import Amenity, AuditLog, Remittance, Visit, VisitorType, Booking, Charge, Complaint, DemoRequest, Document, GatePass, Notification, Org, Payment, Poll, Resident, Unit, User, Vehicle, Violation, Vote
 from .notify import deliver
 from .views import import_rows
 
@@ -28,7 +28,7 @@ class Base(TestCase):
     def make(self, slug):
         org = Org.objects.create(name=slug.title(), slug=slug, default_dues=500, penalty_rate=2)
         out = {"org": org, "unit": Unit.objects.create(org=org, block="1", lot="1"), "other": Unit.objects.create(org=org, block="1", lot="2")}
-        for role in ("admin", "officer", "guard", "resident"):
+        for role in ("admin", "officer", "cashier", "collector", "guard", "resident"):
             u = User(org=org, email=f"{role}@example.com", role=role)
             u.set_password("a-long-test-pass")
             u.save()
@@ -62,14 +62,16 @@ class Isolation(Base):
         self.assertFalse(Charge.objects.exists())
 
     def test_every_page_loads_for_each_role_and_stays_closed_to_others(self):
-        for role in ("admin", "officer", "guard", "resident"):
+        for role in ("admin", "officer", "cashier", "collector", "guard", "resident"):
             user = self.a[role]
             for key, mod in MODULES.items():
                 self.assertEqual(self.go(user, f"/m/{key}/").status_code, 200 if mod.can(user, "read") else 404, (role, key))
                 self.assertEqual(self.go(user, f"/m/{key}/new/").status_code, 200 if mod.can(user, "create") else 404, (role, key))
-        for path in ("/delinquencies/", "/activity/", "/import/", "/reports/", "/team/", "/settings/", "/gate/"):
+        for path in ("/delinquencies/", "/activity/", "/import/", "/reports/", "/team/", "/team/new/", "/settings/", "/gate/", "/links/", "/collect/", "/route/", "/cash/"):
             self.assertEqual(self.go(self.a["admin"], path).status_code, 200, path)
-            self.assertEqual(self.go(self.a["resident"], path).status_code, 404, path)
+            for role in ("cashier", "collector", "guard", "resident"):
+                own = (role, path) in {("cashier", "/collect/"), ("collector", "/route/"), ("guard", "/gate/")}
+                self.assertEqual(self.go(self.a[role], path).status_code, 200 if own else 404, (role, path))
         self.assertEqual(self.go(self.a["officer"], "/team/").status_code, 404)
 
 
@@ -191,12 +193,12 @@ class Community(Base):
         Resident.objects.update(kind="tenant")
         self.go(self.a["resident"], f"/polls/{poll.pk}/vote/", ballot)
         self.assertEqual(Vote.objects.count(), 0)
-        self.assertContains(self.go(self.a["admin"], f"/m/polls/{poll.pk}/"), "0 votes")
+        self.assertContains(self.go(self.a["admin"], f"/m/polls/{poll.pk}/"), '["Yes", 0, 0]')
 
     def test_gate_pass_works_once_and_only_today(self):
         p = GatePass.objects.create(org=self.a["org"], unit=self.a["unit"], visitor="Carlo", created_by=self.a["resident"])
         later = GatePass.objects.create(org=self.a["org"], unit=self.a["unit"], visitor="Dan", date=TODAY + timedelta(days=1))
-        self.assertContains(self.go(self.a["resident"], f"/m/passes/{p.pk}/"), "<svg")
+        self.assertContains(self.go(self.a["resident"], f"/m/passes/{p.pk}/"), "\\u003Csvg")
         for move, status in (("in", "inside"), ("out", "left"), ("in", "left")):
             self.go(self.a["guard"], f"/gate/{p.code}/", {"move": move})
             p.refresh_from_db()
@@ -237,7 +239,7 @@ class Accounts(Base):
     def add_org(self, slug, user=None):
         self.client.force_login(user or User.objects.get_or_create(username="owner", is_staff=True, is_superuser=True)[0])
         data = {"name": "New Village", "slug": slug, "admin_name": "Lea", "admin_email": "new@example.com", "status": "trial", "trial_ends": TODAY}
-        return self.client.post("/platform/core/org/add/", data, headers={"host": "localhost"})
+        return self.client.post("/platform/orgs/new/", data, headers={"host": "localhost"})
 
     def test_owner_creates_association_and_its_admin_signs_in(self):
         self.assertEqual(self.add_org("new-village").status_code, 302)
@@ -246,7 +248,7 @@ class Accounts(Base):
         res = self.client.get(path, headers={"host": "new-village.localhost"})
         res = self.client.post(res["Location"], {"new_password1": "a-long-test-pass", "new_password2": "a-long-test-pass"}, headers={"host": "new-village.localhost"})
         self.assertEqual(res.status_code, 302)
-        self.assertContains(self.client.get("/", headers={"host": "new-village.localhost"}), "Finish setting up")
+        self.assertContains(self.client.get("/", headers={"host": "new-village.localhost"}), "Set your monthly dues")
 
     def test_nobody_else_can_create_an_association(self):
         self.assertEqual(self.client.get("/signup/", headers={"host": "localhost"}).status_code, 404)
@@ -259,9 +261,40 @@ class Accounts(Base):
         with patch("core.accounts.send_mail", side_effect=OSError):
             self.add_org("fresh")
         org = Org.objects.get(slug="fresh")
-        self.client.post("/platform/core/org/", {"action": "resend_links", "_selected_action": org.pk}, headers={"host": "localhost"})
+        self.assertEqual(VisitorType.objects.filter(org=org).count(), 5)
+        path = f"/platform/accounts/{org.users.get().pk}/"
+        self.client.post(path, {"what": "email"}, headers={"host": "localhost"})
         self.assertEqual(mail.outbox[0].to, ["new@example.com"])
-        self.assertContains(self.client.get(f"/platform/core/org/{org.pk}/change/", headers={"host": "localhost"}), "payment_instructions")
+        link = self.client.post(path, {"what": "link"}, headers={"host": "localhost", "X-Purok": "1"}).json()["props"]["secret"]
+        self.assertIn("http://fresh.localhost:8000/set-password/" if "8000" in link else "https://fresh.localhost/set-password/", link)
+        self.client.post(f"/platform/orgs/{org.pk}/", {"name": "Fresher", "slug": "fresh", "status": "active", "trial_ends": TODAY}, headers={"host": "localhost"})
+        org.refresh_from_db()
+        self.assertEqual((org.name, org.status), ("Fresher", "active"))
+        self.assertTrue(AuditLog.objects.filter(org=org, action__contains="sign-in link").exists())
+
+    def test_platform_is_only_for_its_owner(self):
+        for path in ("", "orgs/new/", f"orgs/{self.a['org'].pk}/", "requests/", "accounts/", f"accounts/{self.a['admin'].pk}/"):
+            for user in (None, self.a["admin"]):
+                self.client.logout()
+                if user:
+                    self.client.force_login(user)
+                for send in (self.client.get, self.client.post):
+                    res = send(f"/platform/{path}", headers={"host": "localhost"})
+                    self.assertTrue(res.status_code == 302 and res["Location"].startswith("/platform/login/"), path)
+            self.assertEqual(self.go(self.a["admin"], f"/platform/{path}").status_code, 404)
+        self.client.logout()
+        creds = {"username": self.a["admin"].username, "password": "a-long-test-pass"}
+        self.assertContains(self.client.post("/platform/login/", creds, headers={"host": "localhost"}), "match")
+
+    def test_platform_owner_sets_a_password(self):
+        owner = User.objects.create_superuser("owner", password="an-owner-pass-1")
+        self.client.post("/platform/login/", {"username": "owner", "password": "an-owner-pass-1"}, headers={"host": "localhost"})
+        for u in (self.a["cashier"], owner):
+            res = self.client.post(f"/platform/accounts/{u.pk}/", {"what": "password", "new_password1": "kalabaw-9-river", "new_password2": "kalabaw-9-river"}, headers={"host": "localhost"})
+            self.assertEqual(res.status_code, 302)
+            u.refresh_from_db()
+            self.assertTrue(u.check_password("kalabaw-9-river"))
+        self.assertEqual(self.client.get("/platform/", headers={"host": "localhost"}).status_code, 200)
 
     def test_demo_request_is_saved_even_if_email_fails(self):
         def send(**extra):
@@ -294,7 +327,7 @@ class Accounts(Base):
         self.go(self.a["officer"], f"/residents/{r.pk}/invite/", {})
         r.refresh_from_db()
         self.assertEqual((r.user.role, r.user.has_usable_password()), ("resident", False))
-        self.go(self.a["admin"], "/team/", {"member": self.a["officer"].pk})
+        self.go(self.a["admin"], f"/team/{self.a['officer'].pk}/", {"what": "active"})
         self.assertEqual(self.go(self.a["officer"], "/").status_code, 302)
 
     def test_changing_a_residents_email_unlinks_the_old_account(self):
@@ -306,10 +339,10 @@ class Accounts(Base):
         self.assertEqual(self.go(self.a["resident"], "/").status_code, 403)
 
     def test_officer_can_return_to_homeowner(self):
-        for email in ("officer@example.com", "stranger@example.com"):
-            self.go(self.a["admin"], "/team/", {"add": "1", "name": "x", "email": email, "role": "resident"})
+        path = f"/team/{self.a['officer'].pk}/"
+        self.go(self.a["admin"], path, {"what": "access", "role": "resident"})
         self.assertEqual(User.objects.get(pk=self.a["officer"].pk).role, "resident")
-        self.assertFalse(User.objects.filter(email="stranger@example.com").exists())
+        self.assertEqual(self.go(self.a["admin"], path).status_code, 404)
 
     def test_trial_end_pauses_portal_and_unknown_is_404(self):
         Org.objects.filter(slug="alpha").update(trial_ends=TODAY - timedelta(days=1))
@@ -317,3 +350,137 @@ class Accounts(Base):
         self.assertEqual(self.client.get("/", headers={"host": "nobody.localhost"}).status_code, 404)
         for domain, code in (("alpha.localhost", 200), ("nobody.localhost", 404), ("evil.com", 404)):
             self.assertEqual(self.client.get(f"/tls-check?domain={domain}", headers={"host": "web"}).status_code, code)
+
+
+class Staff(Base):
+    def bill(self, amount=500):
+        return Charge.objects.create(org=self.a["org"], unit=self.a["unit"], amount=amount, description="Dues", kind="dues")
+
+    def pay(self, who, **extra):
+        return self.go(self.a[who], f"/collect/{self.a['unit'].pk}/", {"what": "pay", "amount": "300", "method": "cash", **extra})
+
+    def balance(self):
+        return billing.balances(self.a["org"])[self.a["unit"].pk]
+
+    def test_cashier_takes_payments_and_nothing_else(self):
+        self.bill()
+        res = self.pay("cashier")
+        p = Payment.objects.get()
+        self.assertRedirects(res, f"/receipt/{p.pk}/", fetch_redirect_response=False)
+        self.assertEqual((p.status, p.source, p.created_by, self.balance()), ("verified", "office", self.a["cashier"], D(200)))
+        self.assertEqual(self.go(self.a["cashier"], f"/receipt/{p.pk}/").status_code, 200)
+        self.assertEqual(self.go(self.a["resident"], f"/receipt/{p.pk}/").status_code, 200)
+        self.assertEqual(self.go(self.a["collector"], f"/receipt/{p.pk}/").status_code, 404)
+        self.assertEqual(self.go(self.b["admin"], f"/receipt/{p.pk}/").status_code, 404)
+        self.assertEqual(self.go(self.a["cashier"], f"/m/payments/{p.pk}/edit/", {"status": "rejected"}).status_code, 404)
+        self.assertEqual(self.go(self.a["cashier"], "/billing/run/", {}).status_code, 404)
+        self.assertEqual(self.go(self.a["cashier"], f"/collect/{self.b['unit'].pk}/", {"what": "pay", "amount": "1", "method": "cash"}).status_code, 404)
+        for who in ("guard", "resident"):
+            self.assertEqual(self.pay(who).status_code, 404)
+        self.assertEqual(Payment.objects.count(), 1)
+        self.assertEqual(Notification.objects.get().user, self.a["resident"])
+
+    def test_phone_payments_wait_for_the_treasurer(self):
+        self.bill()
+        self.assertEqual(self.pay("cashier", method="gcash").status_code, 200)
+        self.assertFalse(Payment.objects.exists())
+        self.pay("cashier", method="gcash", reference="123")
+        self.assertEqual((Payment.objects.get().status, self.balance()), ("pending", D(500)))
+
+    def test_a_payment_sent_twice_counts_once(self):
+        self.client.force_login(self.a["cashier"])
+        for _ in range(2):
+            res = self.client.post(f"/collect/{self.a['unit'].pk}/", {"what": "pay", "amount": "300", "method": "cash"}, headers={"host": "alpha.localhost", "X-Once": "abcd-1234-efgh"})
+            self.assertEqual(res["Location"], f"/receipt/{Payment.objects.get().pk}/")
+
+    def test_collector_route_and_visits(self):
+        self.bill()
+        path = f"/collect/{self.a['unit'].pk}/"
+        self.assertContains(self.go(self.a["collector"], "/route/"), path)
+        self.go(self.a["collector"], path, {"what": "visit", "outcome": "promised"})
+        self.assertFalse(Visit.objects.exists())
+        self.go(self.a["collector"], path, {"what": "visit", "outcome": "promised", "promised": TODAY})
+        self.assertContains(self.go(self.a["collector"], "/route/"), "Promised")
+        self.pay("collector", amount="500")
+        self.assertEqual(Payment.objects.get().source, "field")
+        self.assertNotContains(self.go(self.a["collector"], "/route/"), path)
+        self.go(self.a["cashier"], path, {"what": "visit", "outcome": "away"})
+        self.assertEqual(Visit.objects.count(), 1)
+
+    def test_cash_is_handed_over_once_and_not_to_yourself(self):
+        VisitorType.objects.create(org=self.a["org"], name="Rider", fee=20)
+        self.pay("collector")
+        self.pay("collector", method="gcash", reference="9")
+        send = lambda who, amount, of="collector": self.go(self.a[who], "/cash/", {"member": self.a[of].pk, "amount": amount})
+        send("officer", "299")
+        self.assertEqual(send("cashier", "300").status_code, 404)
+        self.assertFalse(Remittance.objects.exists())
+        send("officer", "300.00")
+        send("officer", "300.00")
+        r = Remittance.objects.get()
+        self.assertEqual((r.amount, r.items, r.member, r.created_by), (300, 1, self.a["collector"], self.a["officer"]))
+        self.go(self.a["officer"], f"/collect/{self.a['unit'].pk}/", {"what": "pay", "amount": "50", "method": "cash"})
+        send("officer", "50", of="officer")
+        self.assertEqual(Remittance.objects.count(), 1)
+
+    def test_guard_logs_a_rider_with_an_entry_fee(self):
+        rider = VisitorType.objects.create(org=self.a["org"], name="Rider", fee=20)
+        entry = {"unit": self.a["unit"].pk, "type": rider.pk, "visitor": "Grab rider", "purpose": "", "plate": ""}
+        self.go(self.a["guard"], "/gate/", {**entry, "fee": "1"})
+        p = GatePass.objects.get()
+        self.assertEqual((p.status, p.fee, p.fee_by), ("inside", 20, self.a["guard"]))
+        self.go(self.a["guard"], "/gate/", {**entry, "waive": "on"})
+        self.assertEqual(GatePass.objects.first().fee, 0)
+        expected = GatePass.objects.create(org=self.a["org"], unit=self.a["unit"], visitor="Dan", type=rider)
+        for _ in range(2):
+            self.go(self.a["guard"], f"/gate/{expected.code}/", {"move": "in"})
+        self.assertEqual(billing.cash_on_hand(self.a["org"])[self.a["guard"].pk], (40, 2))
+        self.assertEqual(billing.monthly(self.a["org"], TODAY.year)[TODAY.month - 1]["net"], 40)
+        self.assertEqual(self.go(self.a["guard"], "/m/visitor-types/").status_code, 404)
+        self.assertEqual(self.go(self.a["guard"], "/gate/", {**entry, "unit": self.b["unit"].pk}).status_code, 200)
+        self.assertEqual(GatePass.objects.count(), 3)
+
+    def test_permissions_can_be_tailored(self):
+        guard, path = self.a["guard"], f"/team/{self.a['guard'].pk}/"
+        same = {"what": "access", "role": "guard", "access-gate": "on", "access-passes": "create", "access-vehicles": "read", "access-incidents": "create"}
+        self.go(self.a["admin"], path, same)
+        guard.refresh_from_db()
+        self.assertEqual(guard.access, {})
+        self.go(self.a["admin"], path, {**same, "access-gate": "", "access-units": "read", "access-payments": "create", "access-team": "on"})
+        guard.refresh_from_db()
+        self.assertEqual(guard.access, {"gate": False, "units": "read", "payments": "create"})
+        self.assertEqual([self.go(guard, p).status_code for p in ("/gate/", "/m/units/", "/m/units/new/", "/team/")], [404, 200, 404, 404])
+        # Someone who can add but not manage doesn't get to approve their own entry.
+        self.go(guard, "/m/payments/new/", {"unit": self.a["unit"].pk, "amount": "5", "date": TODAY, "method": "cash", "status": "verified"})
+        self.assertEqual(Payment.objects.get().status, "pending")
+        for who in ("officer", "guard"):
+            self.assertEqual(self.go(self.a[who], path, {"what": "access", "role": "admin"}).status_code, 404)
+        self.assertEqual(self.go(self.a["admin"], f"/team/{self.a['admin'].pk}/", {"what": "access", "role": "guard"}).status_code, 404)
+        self.assertEqual(self.go(self.a["admin"], f"/team/{self.b['guard'].pk}/").status_code, 404)
+
+    def test_staff_password_set_in_person(self):
+        self.go(self.a["admin"], "/team/new/", {"name": "Joy", "email": "joy@example.com", "role": "cashier", "password": "kalabaw-9-river"})
+        self.assertEqual(self.go(None, "/login/", {"email": "joy@example.com", "password": "kalabaw-9-river"}, org=self.a["org"])["Location"], "/")
+        self.assertFalse(mail.outbox)
+        # An administrator can't quietly take over a homeowner's or another administrator's account.
+        self.assertEqual(self.go(self.a["admin"], f"/team/{self.a['resident'].pk}/", {"what": "password", "password": "kalabaw-9-river"}).status_code, 404)
+
+    def test_people_and_vehicles_stay_in_their_unit(self):
+        other = Resident.objects.create(org=self.a["org"], unit=self.a["other"], name="Neighbour")
+        car = {"unit": self.a["unit"].pk, "plate": "AAA111", "kind": "car", "make": "Vios"}
+        self.assertNotContains(self.go(self.a["resident"], "/m/vehicles/new/"), "Neighbour")
+        for who in ("resident", "officer"):
+            self.go(self.a[who], "/m/vehicles/new/", {**car, "status": "approved", "resident": other.pk})
+        self.assertFalse(Vehicle.objects.exists())
+        self.go(self.a["resident"], "/m/vehicles/new/", {**car, "resident": self.a["person"].pk})
+        self.assertEqual(Vehicle.objects.get().resident, self.a["person"])
+        self.assertContains(self.go(self.a["officer"], "/links/"), "AAA111")
+        self.assertNotContains(self.go(self.b["officer"], "/links/"), "AAA111")
+
+    def test_later_clicks_get_only_data(self):
+        self.client.force_login(self.a["admin"])
+        res = self.client.get("/m/units/", headers={"host": "alpha.localhost", "X-Purok": "1"})
+        self.assertEqual((res.json()["component"], res["Vary"].count("X-Purok"), res["Cache-Control"]), ("List", 1, "no-store"))
+        Notification.objects.create(org=self.a["org"], user=self.a["admin"], title="Hi")
+        self.client.get("/inbox/", headers={"host": "alpha.localhost", "X-Purok": "1", "X-Prefetch": "1"})
+        self.assertIsNone(Notification.objects.get().read_at)

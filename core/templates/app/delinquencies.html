@@ -1,9 +1,0 @@
-{% extends "app/base.html" %}{% load hoa %}
-{% block heading %}Overdue accounts{% endblock %}
-{% block main %}
-<div class="head"><div><h1>Overdue accounts</h1><p>Payments always cover the oldest charge first.</p></div>{% if rows %}<div class="actions"><a class="btn quiet" href="?export=1">Download CSV</a>
-<form method="post" onsubmit="return confirm('Send a reminder to every overdue unit ({{ rows|length }})?')">{% csrf_token %}<button class="btn">Send reminders</button></form></div>{% endif %}</div>
-{% if rows %}<div class="scroll"><table><thead><tr><th>Unit</th><th>Owner</th><th class="num">1 to 30 days</th><th class="num">31 to 60</th><th class="num">61 to 90</th><th class="num">Over 90</th><th class="num">Overdue</th></tr></thead>
-<tbody>{% for r in rows %}<tr><td><a href="/statement/{{ r.unit.pk }}/">{{ r.unit }}</a></td><td>{{ r.contact|default:"" }}</td><td class="num">{{ r.d30|peso }}</td><td class="num">{{ r.d60|peso }}</td><td class="num">{{ r.d90|peso }}</td><td class="num">{{ r.over|peso }}</td><td class="num"><strong>{{ r.overdue|peso }}</strong></td></tr>{% endfor %}</tbody>
-<tfoot><tr><td colspan="2">Total</td><td class="num">{{ totals.d30|peso }}</td><td class="num">{{ totals.d60|peso }}</td><td class="num">{{ totals.d90|peso }}</td><td class="num">{{ totals.over|peso }}</td><td class="num">{{ totals.overdue|peso }}</td></tr></tfoot></table></div>
-{% else %}<p class="empty">No overdue accounts.</p>{% endif %}{% endblock %}

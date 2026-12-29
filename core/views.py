@@ -1,6 +1,6 @@
 import csv
 import io
-
+from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from functools import wraps
 from pathlib import Path
@@ -8,43 +8,51 @@ from pathlib import Path
 import segno
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
 from django.db.models import Count, ProtectedError, Q, Sum
 from django.http import FileResponse, Http404, HttpResponse
-from django.shortcuts import get_object_or_404, redirect, render
+from django.shortcuts import get_object_or_404, redirect
 from django.utils import timezone
-from django.utils.safestring import mark_safe
 from django.views.decorators.http import require_POST
 
 from . import billing
 from .accounts import invite, send_access_link
 from .forms import ImportForm, SettingsForm, TeamForm, module_form
-from .models import (Amenity, Announcement, Bond, Booking, Charge, Complaint, Expense, GatePass, Notification, Payment, Poll,
+from .models import (Amenity, Announcement, Bond, Booking, Charge, Complaint, Event, Expense, GatePass, Incident, Notification, Payment, Poll,
                      Resident, Unit, User, Vehicle, Vote)
-from .modules import MODULES
+from .modules import ABILITIES, LEVELS, MODULES, ROLE_ACCESS, access, allowed, sees_money
 from .notify import audit, notify
-from .templatetags.hoa import cell
+from .pages import act, badge, cell, day, form_json, form_page, is_prefetch, moment, once, page, peso, table_cell
 
 
-def role(*roles):
-    """Signed in, with one of these roles. No roles means anyone in the association."""
+def member(*abilities):
+    """Signed in, and allowed to do at least one of these. No abilities means anyone in the association."""
     def wrap(view):
         @wraps(view)
         @login_required
         def inner(request, *args, **kwargs):
-            if roles and request.user.role not in roles:
+            if abilities and not allowed(request.user, *abilities):
                 raise Http404
             if request.user.role == "resident" and not request.user.units().exists():
-                return render(request, "app/no_home.html", status=403)
+                return page(request, "Empty", {"title": "No active home", "text": "Your account isn't linked to a current unit. If you still live here, ask your HOA office to update your record."},
+                            title="No active home", status=403)
             return view(request, *args, **kwargs)
         return inner
     return wrap
 
 
-OFFICERS = ("admin", "officer")
+def admin_only(view):
+    @member()
+    @wraps(view)
+    def inner(request, *args, **kwargs):
+        if request.user.role != "admin":
+            raise Http404
+        return view(request, *args, **kwargs)
+    return inner
 
 
 def csv_response(name, header, rows):
@@ -67,7 +75,7 @@ def load(request, key, need="read"):
     return mod, mod.rows(request.user)
 
 
-@role()
+@member()
 def record_list(request, key):
     mod, rows = load(request, key)
     q, status = request.GET.get("q", "").strip(), request.GET.get("status", "")
@@ -80,40 +88,103 @@ def record_list(request, key):
     if status and statuses:
         rows = rows.filter(status=status)
     if request.GET.get("export"):
-        fields = [f for f in mod.model._meta.fields if f.name not in ("org", "created_by", "user", "period", "code")]
+        fields = [f for f in mod.model._meta.fields if f.name not in ("org", "created_by", "user", "period", "code", "remittance", "source", "fee_by")]
         return csv_response(key, [f.verbose_name for f in fields], ([str(cell(o, f.name)["value"] or "") for f in fields] for o in rows))
-    labels = [mod.singular.capitalize() if c == "__str__" else mod.model._meta.get_field(c).verbose_name for c in mod.columns]
-    return render(request, "app/list.html", {
-        "mod": mod, "labels": labels, "page": Paginator(rows, 50).get_page(request.GET.get("page")), "q": q, "status": status,
-        "statuses": statuses, "can_create": mod.can(request.user, "create"),
-    })
+    user, creates = request.user, mod.can(request.user, "create")
+    cols = []
+    for c in mod.columns:
+        f = None if c == "__str__" else mod.model._meta.get_field(c)
+        cols.append({"label": f.verbose_name if f else mod.singular, "num": bool(f) and f.get_internal_type() == "DecimalField"})
+    paged = Paginator(rows, 50).get_page(request.GET.get("page"))
+    actions = []
+    if user.role != "resident" and paged.paginator.count:
+        actions.append(act("Download CSV", "?export=1", download=True, query=True))
+    if key == "charges" and allowed(user, "billing"):
+        actions += [act("Add penalties", "/billing/run/", post={"what": "penalties"}, confirm="Add this month's penalties to every unit with overdue dues?"),
+                    act("Bill this month's dues", "/billing/run/", post={"what": "dues"}, confirm="Bill this month's dues to every unit that doesn't have them yet?")]
+    if creates:
+        actions.append(act("Send a payment" if key == "payments" and user.role == "resident" else f"Add {mod.singular}", f"/m/{key}/new/", "primary", panel=True))
+    return page(request, "List", {
+        "title": mod.title, "path": f"/m/{key}/", "columns": cols, "rows": [[f"/m/{key}/{o.pk}/", [table_cell(o, c) for c in mod.columns]] for o in paged],
+        "q": q, "search": bool(mod.search), "status": status, "statuses": statuses, "page": paged.number, "pages": paged.paginator.num_pages, "count": paged.paginator.count,
+        "actions": actions, "empty": "Nothing matches. Try a different search or filter." if q or status else mod.empty if creates else "Nothing here yet.",
+    }, title=mod.title)
 
 
-@role()
+@member()
 def record_detail(request, key, pk):
     mod, rows = load(request, key)
     obj = get_object_or_404(rows, pk=pk)
     user, names = request.user, list(mod.fields)
+    manages, path = mod.can(user, "manage"), f"/m/{key}/{pk}/"
     if hasattr(obj, "status") and "status" not in names:
         names.append("status")
-    if not user.manages:
-        names = [n for n in names if not (key == "units" and n == "notes")]
-    ctx = {"mod": mod, "obj": obj, "names": names, "can_manage": mod.can(user, "manage"),
-           "can_edit": mod.can(user, "manage") and mod.form_fields(user, False),
-           "can_cancel": key in ("bookings", "passes") and obj.status in ("pending", "approved", "expected") and (user.manages or obj.created_by_id == user.pk)}
+    if key == "units" and not manages:
+        names.remove("notes")
+    facts = []
+    for n in names:
+        c = cell(obj, n)
+        if c["value"] == "" or n == "options":
+            continue
+        href = f"{path}file/{n}/" if c["kind"] == "file" else f"/m/units/{obj.unit_id}/" if n == "unit" and MODULES["units"].can(user, "read") \
+            else f"/m/residents/{obj.resident_id}/" if n == "resident" and MODULES["residents"].can(user, "read") else None
+        facts.append({"label": c["label"], "value": badge(c["value"], c["raw"]) if c["kind"] == "status" else c["value"], "href": href, "file": c["kind"] == "file"})
+    if key == "passes":
+        facts += [{"label": label, "value": v} for label, v in (("Arrived", moment(obj.time_in)), ("Left", moment(obj.time_out)), ("Entry fee paid", peso(obj.fee) if obj.fee else "")) if v]
+    if user.role != "resident" and obj.created_by:
+        facts.append({"label": "Added by", "value": f"{obj.created_by}, {day(timezone.localtime(obj.created_at))}"})
+
+    actions, sections, props = [], [], {}
     if key == "units":
-        ctx["balance"] = billing.balances(user.org, [obj.pk])[obj.pk]
-        ctx["related"] = [(MODULES[k], MODULES[k].rows(user).filter(unit=obj)[:10]) for k in ("residents", "vehicles", "violations", "bonds")]
+        if sees_money(user):
+            facts.insert(0, {"label": "Balance", "value": peso(billing.balances(user.org, [obj.pk])[obj.pk]), "strong": True})
+            actions.append(act("Statement of account", f"/statement/{pk}/", panel=True))
+        if allowed(user, "collect", "route"):
+            actions.append(act("Accept payment", f"/collect/{pk}/", panel=True))
+        for k in ("residents", "vehicles", "violations", "bonds"):
+            m = MODULES[k]
+            if m.can(user, "read"):
+                sections.append({"title": m.title, "rows": [linked(k, r) for r in m.rows(user).filter(unit=obj)[:20]],
+                                 "add": act(f"Add {m.singular}", f"/m/{k}/new/?unit={pk}", panel=True) if m.can(user, "create") else None})
+    elif key == "residents":
+        if manages and obj.is_current and obj.kind != "household":
+            actions.append(act("Send new sign-in link" if obj.user else "Invite to portal", f"/residents/{pk}/invite/", post={}))
+        m = MODULES["vehicles"]
+        if m.can(user, "read"):
+            sections.append({"title": "Vehicles they use", "rows": [linked("vehicles", v) for v in m.rows(user).filter(resident=obj)],
+                             "add": act("Add vehicle", f"/m/vehicles/new/?unit={obj.unit_id}&resident={pk}", panel=True) if m.can(user, "create") else None})
     elif key == "passes":
-        ctx["qr"] = mark_safe(segno.make(f"{user.org.url}/gate/{obj.code}/", error="m").svg_inline(scale=6, border=0, dark="#10261e", omitsize=True))
+        if obj.status != "cancelled":
+            props["qr"] = {"svg": segno.make(f"{user.org.url}/gate/{obj.code}/", error="m").svg_inline(scale=6, border=0, dark="#10261e", omitsize=True), "code": obj.code}
+        if allowed(user, "gate"):
+            actions.append(act("Open at the gate", f"/gate/{obj.code}/", panel=True))
     elif key == "amenities":
-        ctx["booked"] = Booking.objects.filter(amenity=obj, date__gte=timezone.localdate(), status__in=["pending", "approved"]).order_by("date", "start")[:30]
+        if MODULES["bookings"].can(user, "create"):
+            actions.append(act("Book this", f"/m/bookings/new/?amenity={pk}", "primary", panel=True))
+        booked = Booking.objects.filter(amenity=obj, date__gte=timezone.localdate(), status__in=["pending", "approved"]).order_by("date", "start")[:30]
+        sections.append({"title": "Already booked", "rows": [{"label": f"{b.date:%a, %b %-d}, {b.start:%-I:%M %p} to {b.end:%-I:%M %p}"} for b in booked], "empty": "Every date is free."})
     elif key == "polls":
-        ctx |= poll_context(obj, user)
-    return render(request, "app/detail.html", ctx)
+        props["poll"] = poll_context(obj, user)
+    elif key == "payments" and obj.source:
+        actions.append(act("Receipt", f"/receipt/{pk}/", panel=True))
+    if key in ("bookings", "passes") and obj.status in ("pending", "approved", "expected") and (manages or obj.created_by_id == user.pk):
+        actions.append(act(f"Cancel {mod.singular}", f"{path}cancel/", post={}, confirm=f"Cancel this {mod.singular}?"))
+    if manages and mod.can_delete:
+        actions.append(act("Delete", f"{path}delete/", "danger", post={}, confirm=f"Delete this {mod.singular}? This can't be undone."))
+    if manages and mod.form_fields(user, False):
+        # Sent along so that editing starts at once, without another trip to the server.
+        props["edit"] = {"action": f"{path}edit/", "form": form_json(module_form(mod, user, False)(instance=obj)), "submit": "Save changes"}
+    return page(request, "Detail", {"title": str(obj), "back": [f"/m/{key}/", mod.title], "facts": facts, "actions": actions, "sections": sections, **props}, title=str(obj))
 
 
-@role()
+def linked(key, r):
+    """One related record, with the detail that tells it apart from its neighbours."""
+    note = {"residents": lambda: r.get_kind_display() if r.is_current else "Moved out", "vehicles": lambda: r.make + (f", {r.resident}" if r.resident else ""),
+            "violations": lambda: day(r.date), "bonds": lambda: peso(r.amount)}[key]()
+    return {"href": f"/m/{key}/{r.pk}/", "label": str(r), "note": note, "badge": badge(r.get_status_display(), r.status) if hasattr(r, "status") else None}
+
+
+@member()
 def record_form(request, key, pk=None):
     user = request.user
     mod, rows = load(request, key, "manage" if pk else "create")
@@ -121,7 +192,7 @@ def record_form(request, key, pk=None):
     if pk and not mod.form_fields(user, False):
         raise Http404
     before = getattr(obj, "status", None)
-    initial = {} if pk else {**(mod.initial if user.manages else {}), **{k: v for k, v in request.GET.items() if k in ("unit", "amenity")}}
+    initial = {} if pk else {**(mod.initial if mod.can(user, "manage") else {}), **{k: v for k, v in request.GET.items() if k in ("unit", "amenity", "resident")}}
     Form = module_form(mod, user, not pk)
     with transaction.atomic():
         if key == "bookings" and request.method == "POST":
@@ -131,15 +202,26 @@ def record_form(request, key, pk=None):
         if request.method == "POST" and form.is_valid():
             if key == "residents" and obj.user and obj.email.lower() != obj.user.email:
                 obj.user = None  # a new address is a new person until they accept their own invitation
-            obj = form.save()
-            audit(request, f"{'Updated' if pk else 'Added'} {mod.singular} “{obj}”" + (f" ({', '.join(form.changed_data)})" if pk else ""))
-            if not pk and mod.after_create:
-                mod.after_create(obj, request)
-            if pk and before != getattr(obj, "status", None) and hasattr(obj, "unit"):
-                status_changed(mod, obj)
+
+            def save():
+                saved = form.save()
+                audit(request, f"{'Updated' if pk else 'Added'} {mod.singular} “{saved}”" + (f" ({', '.join(form.changed_data)})" if pk else ""))
+                if not pk and mod.after_create:
+                    mod.after_create(saved, request)
+                if pk and before != getattr(saved, "status", None) and hasattr(saved, "unit"):
+                    status_changed(mod, saved)
+                return f"/m/{key}/{saved.pk}/"
+
+            url = save() if pk else once(request, save)
             messages.success(request, f"{mod.singular.capitalize()} saved.")
-            return redirect("detail", key, obj.pk)
-    return render(request, "app/form.html", {"mod": mod, "obj": obj if pk else None, "form": form})
+            return redirect(url)
+    note = ""
+    paying = key == "payments" and user.role == "resident"
+    if paying:
+        note = f"{user.org.payment_instructions or 'Ask your HOA office where to send payments.'}\n\nThen fill this in so the treasurer can match it. This form doesn't move any money."
+    title = f"Edit {obj}" if pk else "Send a payment" if paying else f"Add {mod.singular}"
+    return form_page(request, form, title, submit="Save changes" if pk else "Send for checking" if paying else f"Save {mod.singular}", note=note,
+                     back=f"/m/{key}/{pk}/" if pk else f"/m/{key}/")
 
 
 def status_changed(mod, obj):
@@ -150,7 +232,7 @@ def status_changed(mod, obj):
         notify(obj.org, people, f"{obj}: {obj.get_status_display().lower()}", getattr(obj, "response", ""), f"/m/{mod.key}/{obj.pk}/")
 
 
-@role(*OFFICERS)
+@member()
 @require_POST
 def record_delete(request, key, pk):
     mod, rows = load(request, key, "manage")
@@ -168,13 +250,13 @@ def record_delete(request, key, pk):
     return redirect("list", key)
 
 
-@role()
+@member()
 @require_POST
 def record_cancel(request, key, pk):
     if key not in ("bookings", "passes"):
         raise Http404
     mod, rows = load(request, key, "create")
-    rows = rows if request.user.manages else rows.filter(created_by=request.user)
+    rows = rows if mod.can(request.user, "manage") else rows.filter(created_by=request.user)
     done = rows.filter(pk=pk, status__in=["pending", "approved", "expected"]).update(status="cancelled")
     if done:
         audit(request, f"Cancelled {mod.singular} #{pk}")
@@ -182,7 +264,7 @@ def record_cancel(request, key, pk):
     return redirect("detail", key, pk)
 
 
-@role()
+@member()
 def file_view(request, key, pk, name):
     mod, rows = load(request, key)
     obj = get_object_or_404(rows, pk=pk)
@@ -194,26 +276,46 @@ def file_view(request, key, pk, name):
 
 # --- home pages ---
 
-@role()
+@member()
 def index(request):
-    return {"resident": home, "guard": gate}.get(request.user.role, dashboard)(request)
+    user = request.user
+    if user.role == "resident":
+        return home(request)
+    if user.manages:
+        return dashboard(request)
+    # Everyone else starts at their job.
+    for ability, url in (("gate", "/gate/"), ("collect", "/collect/"), ("route", "/route/"), ("cash", "/cash/"), ("reports", "/reports/")):
+        if allowed(user, ability):
+            return redirect(url)
+    first = next((k for k, m in MODULES.items() if m.can(user, "read")), None)
+    if first:
+        return redirect("list", first)
+    return page(request, "Empty", {"title": "Nothing to show yet", "text": "Ask your administrator to turn on what you need."}, title="Home")
 
 
-@role(*OFFICERS)
 def dashboard(request):
-    org, now = request.org, timezone.localdate()
-    months = billing.monthly(org, now.year)[: now.month][-6:][::-1]
-    for r in months:
-        r["rate"] = min(100, round(r["collected"] / r["billed"] * 100)) if r["billed"] else None
-    owed = sum((b for b in billing.balances(org).values() if b > 0), Decimal(0))
-    waiting = [
-        (Payment.objects.filter(org=org, status="pending").count(), "Payments to check", "/m/payments/?status=pending"),
-        (Complaint.objects.filter(org=org, status="open").count(), "Open complaints", "/m/complaints/?status=open"),
-        (Vehicle.objects.filter(org=org, status="pending").count(), "Vehicles to approve", "/m/vehicles/?status=pending"),
-        (Booking.objects.filter(org=org, status="pending").count(), "Bookings to approve", "/m/bookings/?status=pending"),
-        (Bond.objects.filter(org=org, status="inspection").count(), "Construction projects to inspect", "/m/bonds/?status=inspection"),
-        (Notification.objects.filter(Q(email_state="failed") | Q(sms_state="failed"), org=org).count(), "Messages that failed to send", "/activity/"),
-    ]
+    org, user, now = request.org, request.user, timezone.localdate()
+    props = {"actions": [], "money": None}
+    if MODULES["announcements"].can(user, "create"):
+        props["actions"].append(act("Post announcement", "/m/announcements/new/", panel=True))
+    if allowed(user, "collect"):
+        props["actions"].append(act("Accept payment", "/collect/", "primary"))
+    if allowed(user, "reports"):
+        months = billing.monthly(org, now.year)[: now.month][-6:][::-1]
+        owed = sum((b for b in billing.balances(org).values() if b > 0), Decimal(0))
+        props["money"] = {
+            "month": f"{months[0]['month']:%B}", "collected": peso(months[0]["collected"]), "billed": peso(months[0]["billed"]), "owed": peso(owed),
+            "months": [{"name": f"{r['month']:%B}", "billed": peso(r["billed"]), "collected": peso(r["collected"]),
+                        "rate": min(100, round(r["collected"] / r["billed"] * 100)) if r["billed"] else None} for r in months],
+        }
+    waiting = [(MODULES[k].model.objects.filter(org=org, status=status).count(), text, f"/m/{k}/?status={status}") for k, status, text in (
+        ("payments", "pending", "Payments to check"), ("complaints", "open", "Open complaints"), ("vehicles", "pending", "Vehicles to approve"),
+        ("bookings", "pending", "Bookings to approve"), ("incidents", "open", "Open incidents"), ("bonds", "inspection", "Construction projects to inspect"),
+    ) if MODULES[k].can(user, "read")]
+    if allowed(user, "cash"):
+        waiting.append((len(billing.cash_on_hand(org)), "Staff holding cash to turn over", "/cash/"))
+    if allowed(user, "activity"):
+        waiting.append((Notification.objects.filter(Q(email_state="failed") | Q(sms_state="failed"), org=org).count(), "Messages that failed to send", "/activity/"))
     units = Unit.objects.filter(org=org).count()
     setup = [
         (units > 0, "Add your units and homeowners", "/import/"),
@@ -221,38 +323,79 @@ def dashboard(request):
         (bool(org.payment_instructions), "Tell homeowners how to pay", "/settings/"),
         (User.objects.filter(org=org, role="resident").exists(), "Invite homeowners to the portal", "/m/residents/"),
     ]
-    return render(request, "app/dashboard.html", {
-        "months": months, "this": months[0], "owed": owed, "units": units, "waiting": [w for w in waiting if w[0]],
-        "setup": setup if not all(s[0] for s in setup) else None,
-    })
+    leases = []
+    if MODULES["residents"].can(user, "read"):
+        leases = Resident.objects.filter(org=org, is_current=True, contract_end__range=(now, now + timedelta(days=45))).select_related("unit").order_by("contract_end")[:6]
+    return page(request, "Dashboard", {
+        **props, "units": units, "waiting": [w for w in waiting if w[0]], "setup": setup if user.role == "admin" and not all(x[0] for x in setup) else None,
+        "events": [{"href": f"/m/events/{e.pk}/", "label": e.title, "note": day(e.date)} for e in Event.objects.filter(org=org, date__gte=now).order_by("date")[:4]] if MODULES["events"].can(user, "read") else [],
+        "leases": [{"href": f"/m/residents/{r.pk}/", "label": f"{r}, {r.unit}", "note": day(r.contract_end)} for r in leases],
+    }, title="Dashboard")
 
 
-@role()
+@member()
 def home(request):
-    units = list(request.user.units())
+    units, now = list(request.user.units()), timezone.localdate()
     totals = billing.balances(request.org, units)
-    for u in units:
-        u.balance = totals[u.pk]
-    return render(request, "app/home.html", {
-        "units": units, "news": Announcement.objects.filter(org=request.org)[:4],
-        "passes": GatePass.objects.filter(created_by=request.user, date__gte=timezone.localdate(), status="expected")[:4],
-        "polls": Poll.objects.filter(org=request.org, closes__gte=timezone.localdate())[:3],
-        "pending": Payment.objects.filter(unit__in=units, status="pending"),
-    })
+    return page(request, "Home", {
+        "name": request.user.first_name or str(request.user),
+        "units": [{"id": u.pk, "name": str(u), "balance": peso(totals[u.pk]), "state": (totals[u.pk] > 0) - (totals[u.pk] < 0)} for u in units],
+        "resident": request.user.role == "resident",
+        "news": [{"href": f"/m/announcements/{a.pk}/", "label": a.title, "text": a.body[:200]} for a in Announcement.objects.filter(org=request.org)[:4]],
+        "events": [{"href": f"/m/events/{e.pk}/", "label": e.title, "note": day(e.date)} for e in Event.objects.filter(org=request.org, date__gte=now).order_by("date")[:4]],
+        "passes": [{"href": f"/m/passes/{p.pk}/", "label": p.visitor, "note": day(p.date)}
+                   for p in GatePass.objects.filter(created_by=request.user, date__gte=now, status="expected")[:4]],
+        "polls": [{"href": f"/m/polls/{p.pk}/", "label": p.question, "note": f"Until {day(p.closes)}"} for p in Poll.objects.filter(org=request.org, closes__gte=now)[:3]],
+        "pending": [f"Your payment of {peso(p.amount)} for {p.unit} is being checked." for p in Payment.objects.filter(unit__in=units, status="pending").select_related("unit")],
+    }, title="Home")
+
+
+@member()
+def links(request):
+    """Every unit with its people and vehicles, joined up."""
+    user = request.user
+    mods = [MODULES[k] for k in ("units", "residents", "vehicles")]
+    if not all(m.can(user, "read") for m in mods):
+        raise Http404
+    units = {u.pk: {"id": u.pk, "name": str(u), "block": u.block, "street": u.street, "status": badge(u.get_status_display(), ""), "people": [], "cars": []} for u in mods[0].rows(user)}
+    if sees_money(user):
+        for uid, owed in billing.balances(user.org).items():
+            if owed > 0:
+                units[uid]["owes"] = peso(owed)
+    for r in mods[1].rows(user).filter(is_current=True):
+        units[r.unit_id]["people"].append({"id": r.pk, "name": r.name, "kind": r.kind, "role": r.relationship or r.get_kind_display()})
+    for v in mods[2].rows(user).exclude(status="rejected"):
+        units[v.unit_id]["cars"].append({"id": v.pk, "plate": v.plate, "make": v.make, "kind": v.kind, "who": v.resident_id, "waiting": v.status == "pending"})
+    return page(request, "Links", {"units": list(units.values()), "canAdd": {k: MODULES[k].can(user, "create") for k in ("units", "residents", "vehicles")}}, title="Linked records")
 
 
 # --- money ---
 
-@role("admin", "officer", "resident")
+@member()
 def statement(request, pk):
-    units = Unit.objects.filter(org=request.org) if request.user.manages else request.user.units()
+    if request.user.role == "resident":
+        units = request.user.units()
+    elif sees_money(request.user):
+        units = Unit.objects.filter(org=request.org)
+    else:
+        units = request.user.units()  # a guard who also lives here sees only their own home
     unit = get_object_or_404(units, pk=pk)
     rows, total = billing.statement(unit)
-    return render(request, "app/statement.html", {"unit": unit, "rows": rows, "total": total, "today": timezone.localdate(),
-                                                  "owner": unit.residents.filter(kind="owner", is_current=True).first()})
+    owner = unit.residents.filter(kind="owner", is_current=True).first()
+    user, actions = request.user, [act("Print or save as PDF", "", print=True)]
+    if allowed(user, "collect", "route"):
+        actions.append(act("Accept payment", f"/collect/{pk}/", "primary", panel=True))
+    elif MODULES["payments"].can(user, "create"):
+        actions.append(act("Send a payment" if user.role == "resident" else "Record payment", f"/m/payments/new/?unit={pk}", "primary", panel=True))
+    return page(request, "Statement", {
+        "title": "Statement of account", "sub": ", ".join(str(x) for x in (unit, unit.street, owner) if x) + f". As of {day(timezone.localdate())}.",
+        "org": [request.org.name, request.org.address, request.org.contact_phone], "actions": actions,
+        "rows": [[day(r["date"]), r["text"], peso(r["charge"]) if r["charge"] is not None else "", peso(r["paid"]) if r["paid"] is not None else "", peso(r["balance"])] for r in rows],
+        "total": peso(total), "advance": total < 0, "howToPay": request.org.payment_instructions,
+    }, title=f"Statement, {unit}")
 
 
-@role(*OFFICERS)
+@member("billing")
 @require_POST
 def run_billing(request):
     if request.POST.get("what") == "penalties":
@@ -263,10 +406,10 @@ def run_billing(request):
         text = f"{n} units billed for this month." if n else "Nothing to bill. Every unit already has this month's dues, or no dues are set."
     audit(request, f"Ran billing: {text}")
     messages.success(request, text)
-    return redirect("list", "charges")
+    return redirect("list", "charges") if MODULES["charges"].can(request.user, "read") else redirect("index")
 
 
-@role(*OFFICERS)
+@member("reports")
 def delinquencies(request):
     rows = billing.aging(request.org)
     keys = ["current", "d30", "d60", "d90", "over"]
@@ -280,60 +423,38 @@ def delinquencies(request):
         audit(request, f"Sent payment reminders to {len(rows)} units")
         messages.success(request, f"Reminders queued for {len(rows)} units.")
         return redirect("delinquencies")
-    return render(request, "app/delinquencies.html", {"rows": rows, "totals": {k: sum((r[k] for r in rows), Decimal(0)) for k in [*keys, "overdue"]}})
+    shown = ["d30", "d60", "d90", "over", "overdue"]
+    return page(request, "Table", {
+        "title": "Overdue accounts", "sub": "Payments always cover the oldest charge first.",
+        "actions": [act("Download CSV", "?export=1", download=True), act("Send reminders", "", "primary", post={}, confirm=f"Send a reminder to every overdue unit ({len(rows)})?")] if rows else [],
+        "columns": [{"label": x} for x in ("Unit", "Owner")] + [{"label": x, "num": True} for x in ("1 to 30 days", "31 to 60", "61 to 90", "Over 90", "Overdue")],
+        "rows": [[f"/statement/{r['unit'].pk}/", [str(r["unit"]), str(r["contact"] or ""), *[peso(r[k]) for k in shown]]] for r in rows],
+        "foot": ["Total", "", *[peso(sum((r[k] for r in rows), Decimal(0))) for k in shown]] if rows else None, "empty": "No overdue accounts.",
+    }, title="Overdue accounts")
 
 
-@role("admin", "officer", "resident")
+@member()
 def reports(request):
-    if not request.user.manages and not request.org.share_finances:
+    if not allowed(request.user, "reports") and not (request.user.role == "resident" and request.org.share_finances):
         raise Http404
     now = timezone.localdate().year
     year = int(request.GET["year"]) if request.GET.get("year", "").isdigit() and 2000 <= int(request.GET["year"]) <= now else now
     months = billing.monthly(request.org, year)
     labels = dict(Expense.Category.choices)
     cats = [(labels[c], t) for c, t in Expense.objects.filter(org=request.org, date__year=year).order_by().values_list("category").annotate(t=Sum("amount")).order_by("-t")]
-    totals = {k: sum((m[k] for m in months), Decimal(0)) for k in ("billed", "collected", "spent", "net")}
+    keys = ("billed", "collected", "fees", "spent", "net")
+    totals = {k: sum((m[k] for m in months), Decimal(0)) for k in keys}
+    head = ["Month", "Billed", "Dues collected", "Entry fees", "Expenses", "Net"]
     if request.GET.get("export"):
-        return csv_response(f"financial-report-{year}", ["Month", "Billed", "Collected", "Expenses", "Net"],
-                            [[f"{m['month']:%B %Y}", m["billed"], m["collected"], m["spent"], m["net"]] for m in months] + [["Total", *totals.values()]])
-    return render(request, "app/reports.html", {"months": months, "totals": totals, "cats": cats, "year": year, "prev": year - 1, "next": year + 1 if year < now else None})
-
-
-# --- gate ---
-
-@role("admin", "officer", "guard")
-def gate(request):
-    q, today = request.GET.get("q", "").strip(), timezone.localdate()
-    ctx = {"q": q, "passes": GatePass.objects.filter(Q(date=today) | Q(status="inside"), org=request.org).exclude(status="cancelled").select_related("unit")}
-    if q:
-        plate = q.upper().replace(" ", "").replace("-", "")
-        ctx["passes"] = GatePass.objects.filter(Q(code=q.upper()) | Q(visitor__icontains=q) | Q(plate__icontains=q), org=request.org, date=today).select_related("unit")
-        ctx["vehicles"] = Vehicle.objects.filter(org=request.org, status="approved", plate__icontains=plate).select_related("unit") if plate else []
-    return render(request, "app/gate.html", ctx)
-
-
-@role("admin", "officer", "guard")
-def gate_pass(request, code):
-    p = get_object_or_404(GatePass.objects.select_related("unit"), org=request.org, code=code.upper())
-    today = timezone.localdate()
-    if request.method == "POST":
-        # Conditional updates, so a double tap or two guards can't log the same entry twice.
-        rows = GatePass.objects.filter(pk=p.pk)
-        if request.POST.get("move") == "in":
-            ok = rows.filter(status="expected", date=today).update(status="inside", time_in=timezone.now())
-        else:
-            ok = rows.filter(status="inside").update(status="left", time_out=timezone.now())
-        if ok:
-            verb = "arrived" if request.POST.get("move") == "in" else "left"
-            audit(request, f"{p.visitor} {verb}, visiting {p.unit}")
-            if verb == "arrived" and p.created_by_id:
-                notify(p.org, Resident.objects.filter(user=p.created_by), f"{p.visitor} has arrived", "Checked in at the gate.", f"/m/passes/{p.pk}/")
-            messages.success(request, f"{p.visitor} {verb}.")
-        else:
-            messages.error(request, "This pass was already used or isn't for today.")
-        return redirect("gate_pass", p.code)
-    problem = "This pass was cancelled." if p.status == "cancelled" else f"This pass is for {p.date:%B %-d, %Y}, not today." if p.status == "expected" and p.date != today else ""
-    return render(request, "app/gate_pass.html", {"p": p, "problem": problem})
+        return csv_response(f"financial-report-{year}", head, [[f"{m['month']:%B %Y}", *[m[k] for k in keys]] for m in months] + [["Total", *totals.values()]])
+    years = [act(str(y), f"?year={y}") for y in (year - 1, year + 1) if y <= now]
+    return page(request, "Table", {
+        "title": f"Financial report, {year}", "org": [request.org.name],
+        "actions": [*years, act("Download CSV", f"?year={year}&export=1", download=True), act("Print or save as PDF", "", "primary", print=True)],
+        "columns": [{"label": h, "num": i > 0} for i, h in enumerate(head)], "rows": [[None, [f"{m['month']:%B}", *[peso(m[k]) for k in keys]]] for m in months],
+        "foot": ["Total", *[peso(totals[k]) for k in keys]],
+        "extra": {"title": "Where the money went", "rows": [[c, peso(t)] for c, t in cats], "empty": "No expenses recorded this year."},
+    }, title=f"Financial report {year}")
 
 
 # --- polls ---
@@ -344,17 +465,18 @@ def poll_context(poll, user):
     to_vote = [u for u in mine if u.pk not in voted] if poll.is_open else []
     counts = dict(poll.votes.order_by().values_list("choice").annotate(Count("id")))
     total = sum(counts.values())
-    show = user.manages or not poll.is_open or bool(voted)
-    return {"to_vote": to_vote, "voted": voted, "total": total,
+    show = MODULES["polls"].can(user, "manage") or not poll.is_open or bool(voted)
+    return {"href": f"/polls/{poll.pk}/vote/", "open": poll.is_open, "choices": poll.choices, "units": [[u.pk, str(u)] for u in to_vote], "total": total,
             "results": [(c, counts.get(c, 0), round(counts.get(c, 0) / total * 100) if total else 0) for c in poll.choices] if show else None}
 
 
-@role()
+@member()
 @require_POST
 def vote(request, pk):
     poll = get_object_or_404(Poll, org=request.org, pk=pk)
-    units = {str(u.pk): u for u in poll_context(poll, request.user)["to_vote"]}
-    unit, choice = units.get(request.POST.get("unit")), request.POST.get("choice")
+    votable = {str(pk) for pk, _ in poll_context(poll, request.user)["units"]}
+    unit = Unit.objects.get(pk=request.POST["unit"]) if request.POST.get("unit") in votable else None
+    choice = request.POST.get("choice")
     if not unit or choice not in poll.choices:
         messages.error(request, "Pick one of the choices to vote.")
     else:
@@ -369,16 +491,19 @@ def vote(request, pk):
 
 # --- messages, people, setup ---
 
-@role()
+@member()
 def inbox(request):
     items = list(request.user.notifications.all()[:100])
-    request.user.notifications.filter(read_at=None).update(read_at=timezone.now())
-    return render(request, "app/inbox.html", {"items": items})
+    if not is_prefetch(request):
+        request.user.notifications.filter(read_at=None).update(read_at=timezone.now())
+    return page(request, "Inbox", {"items": [{"href": n.path, "label": n.title, "text": n.body[:300], "note": f"{timezone.localtime(n.created_at):%b %-d}", "new": not n.read_at} for n in items]},
+                title="Messages")
 
 
-@role(*OFFICERS)
+@member()
 @require_POST
 def invite_resident(request, pk):
+    load(request, "residents", "manage")
     r = get_object_or_404(Resident, org=request.org, pk=pk, is_current=True)
     if r.kind == "household":
         messages.error(request, "Portal accounts are for owners and tenants.")
@@ -399,37 +524,93 @@ def invite_resident(request, pk):
     return redirect("detail", "residents", pk)
 
 
-@role("admin")
+def team_rows(org):
+    return User.objects.filter(org=org).exclude(role="resident").order_by("first_name")
+
+
+@admin_only
 def team(request):
-    people = User.objects.filter(org=request.org).exclude(role="resident").order_by("first_name")
-    form = TeamForm(request.POST if request.POST.get("add") else None)
-    if request.method == "POST" and not request.POST.get("add"):
-        member = get_object_or_404(people.exclude(pk=request.user.pk), pk=request.POST.get("member") or 0)
-        member.is_active = not member.is_active
-        member.save(update_fields=["is_active"])
-        audit(request, f"{'Restored' if member.is_active else 'Removed'} access for {member}")
-        messages.success(request, f"{member} {'can sign in again' if member.is_active else 'can no longer sign in'}.")
-        return redirect("team")
+    return page(request, "Table", {
+        "title": "Staff & permissions", "sub": "Officers, cashiers, collectors and guards. Open a person to change what they can do.",
+        "actions": [act("Add staff", "/team/new/", "primary", panel=True)], "columns": [{"label": x} for x in ("Name", "Email", "Role", "Access")],
+        "rows": [[f"/team/{p.pk}/", [str(p), p.email, p.get_role_display() + (", customized" if p.role not in ("admin",) and p.access else ""),
+                                     "You" if p == request.user else badge("Can sign in", "active") if p.is_active else badge("Removed", "gone")]] for p in team_rows(request.org)],
+    }, title="Staff & permissions")
+
+
+@admin_only
+def team_new(request):
+    form = TeamForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
         d = form.cleaned_data
-        if d["role"] == "resident" and not User.objects.filter(username=User.username_for(request.org, d["email"])).exists():
-            form.add_error("role", "Invite new homeowners from Homeowners & tenants, so they're linked to a unit.")
-            return render(request, "app/team.html", {"people": people, "form": form})
-        try:
-            with transaction.atomic():
-                user, created = invite(request.org, d["name"], d["email"], d["role"])
-                if not created and user != request.user:
-                    user.role = d["role"]
-                    user.save(update_fields=["role"])
-                audit(request, f"Gave {user} the {d['role']} role")
-            messages.success(request, f"Invitation sent to {user.email}." if created else f"{user} already had an account. Role updated.")
-            return redirect("team")
-        except OSError:
-            form.add_error(None, "The invitation email couldn't be sent. Try again later.")
-    return render(request, "app/team.html", {"people": people, "form": form})
+        existing = User.objects.filter(username=User.username_for(request.org, d["email"])).first()
+        if existing and existing.role != "resident":
+            form.add_error("email", f"{existing} is already on the staff list. Open their name to change their role.")
+        else:
+            try:
+                with transaction.atomic():
+                    if existing:  # a homeowner joining the staff keeps their own password
+                        user, sent = existing, False
+                        user.role, user.access = d["role"], {}
+                        user.save(update_fields=["role", "access"])
+                    else:
+                        user, sent = invite(request.org, d["name"], d["email"], d["role"], d["password"])
+                    audit(request, f"Gave {user} the {d['role']} role")
+                messages.success(request, f"{user} already had a homeowner account, so they sign in with the same password." if existing
+                                 else f"{user} can sign in now." if d["password"] else f"Invitation sent to {user.email}.")
+                return redirect("team_member", user.pk)
+            except OSError:
+                form.add_error(None, "The invitation email couldn't be sent. Set a password for them instead.")
+    return form_page(request, form, "Add staff", submit="Add to staff", back="/team/")
 
 
-@role("admin")
+@admin_only
+def team_member(request, pk):
+    who = get_object_or_404(team_rows(request.org), pk=pk)
+    if request.method == "POST":
+        if who == request.user:
+            raise Http404  # so there is always at least one administrator
+        what = request.POST.get("what")
+        if what == "active":
+            who.is_active = not who.is_active
+            who.save(update_fields=["is_active"])
+            audit(request, f"{'Restored' if who.is_active else 'Removed'} access for {who}")
+            messages.success(request, f"{who} {'can sign in again' if who.is_active else 'can no longer sign in'}.")
+        elif what == "password" and who.role != "admin":
+            try:
+                validate_password(request.POST.get("password", ""), who)
+                who.set_password(request.POST["password"])
+                who.save(update_fields=["password"])
+                audit(request, f"Set a new password for {who}")
+                messages.success(request, f"New password set for {who}. Tell them in person.")
+            except ValidationError as e:
+                messages.error(request, " ".join(e.messages))
+        elif what == "access" and request.POST.get("role") in ROLE_ACCESS:
+            who.role, base = request.POST["role"], ROLE_ACCESS[request.POST["role"]]
+            chosen = {}
+            if who.role not in ("admin", "resident"):
+                for k in MODULES:
+                    v = request.POST.get(f"access-{k}")
+                    if v in ("none", *LEVELS) and v != base.get(k, "none"):
+                        chosen[k] = v
+                for k in ABILITIES:
+                    if (v := request.POST.get(f"access-{k}") == "on") != base.get(k, False):
+                        chosen[k] = v
+            who.access = chosen
+            who.save(update_fields=["role", "access"])
+            audit(request, f"Changed what {who} can do: {who.get_role_display()}" + (f", with {', '.join(sorted(chosen))} changed" if chosen else ""))
+            messages.success(request, "Permissions saved." if who.role != "resident" else f"{who} is no longer on the staff.")
+            if who.role == "resident":
+                return redirect("team")
+        return redirect("team_member", pk)
+    return page(request, "Member", {
+        "title": str(who), "email": who.email, "role": who.role, "you": who == request.user, "active": who.is_active, "access": access(who),
+        "roles": [[v, label] for v, label in User.Role.choices], "defaults": ROLE_ACCESS,
+        "modules": [[k, m.title, m.group] for k, m in MODULES.items()], "abilities": [[k, label, text] for k, (label, text) in ABILITIES.items()],
+    }, title=str(who))
+
+
+@admin_only
 def org_settings(request):
     form = SettingsForm(request.POST or None, instance=request.org)
     if request.method == "POST" and form.is_valid():
@@ -437,13 +618,17 @@ def org_settings(request):
         audit(request, f"Changed association settings ({', '.join(form.changed_data)})")
         messages.success(request, "Settings saved.")
         return redirect("settings")
-    return render(request, "app/settings.html", {"form": form})
+    return form_page(request, form, "Association settings", submit="Save settings", sub=f"Your address is {request.org.host}")
 
 
-@role(*OFFICERS)
+@member("activity")
 def activity(request):
     failed = Notification.objects.filter(Q(email_state="failed") | Q(sms_state="failed"), org=request.org)[:50]
-    return render(request, "app/activity.html", {"page": Paginator(request.org.auditlog_set.select_related("user"), 100).get_page(request.GET.get("page")), "failed": failed})
+    paged = Paginator(request.org.auditlog_set.select_related("user"), 100).get_page(request.GET.get("page"))
+    return page(request, "Activity", {
+        "failed": [f"{n.title} to {n.email or n.phone}" for n in failed], "rows": [[a.action, str(a.user or "Removed account"), moment(a.at)] for a in paged],
+        "page": paged.number, "pages": paged.paginator.num_pages,
+    }, title="Activity log")
 
 
 IMPORT_COLUMNS = ["block", "lot", "street", "lot_area", "monthly_dues", "owner_name", "email", "phone", "opening_balance"]
@@ -497,7 +682,7 @@ def import_rows(org, user, text):
     return (0 if errors else added), errors
 
 
-@role(*OFFICERS)
+@member("import")
 def import_units(request):
     if request.GET.get("template"):
         return csv_response("units-template", IMPORT_COLUMNS, [["1", "1", "Sampaguita St.", "120", "", "Juan Dela Cruz", "juan@example.com", "09171234567", "1500.00"]])
@@ -507,5 +692,8 @@ def import_units(request):
         if not errors:
             audit(request, f"Imported {added} units")
             messages.success(request, f"{added} units added.")
-            return redirect("list", "units")
-    return render(request, "app/import.html", {"form": form, "errors": errors, "columns": IMPORT_COLUMNS})
+            return redirect("list", "units") if MODULES["units"].can(request.user, "read") else redirect("index")
+    return form_page(request, form, "Import units and homeowners", submit="Import units", sub="Bring your current list over from Excel in one go.",
+                     note=f"Columns: {', '.join(IMPORT_COLUMNS)}. Only block and lot are required. Leave monthly_dues blank to use the association's rate. Importing doesn't email anyone.",
+                     actions=[act("Download template", "?template=1", download=True)],
+                     problems={"title": "Nothing was imported. Fix these rows and upload again:", "rows": errors[:20], "more": max(0, len(errors) - 20)} if errors else None)

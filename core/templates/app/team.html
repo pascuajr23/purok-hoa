@@ -1,4 +1,0 @@
-{% extends "app/base.html" %}{% block heading %}Officers & guards{% endblock %}
-{% block main %}<div class="head"><h1>Officers & guards</h1></div>
-<div class="scroll"><table style="margin-bottom:40px"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Access</th></tr></thead><tbody>{% for p in people %}<tr><td>{{ p }}</td><td>{{ p.email }}</td><td>{{ p.get_role_display }}</td><td>{% if p == user %}You{% else %}<form method="post" style="margin:0">{% csrf_token %}<input type="hidden" name="member" value="{{ p.pk }}"><button class="link">{% if p.is_active %}Remove access{% else %}Restore access{% endif %}</button></form>{% endif %}</td></tr>{% endfor %}</tbody></table></div>
-<section class="form"><h2>Add someone</h2><form method="post">{% csrf_token %}{% include "fields.html" %}<button class="btn" name="add" value="1">Send invitation</button></form></section>{% endblock %}

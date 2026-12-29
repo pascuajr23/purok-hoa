@@ -3,10 +3,10 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Count, Sum
 from django.utils import timezone
 
-from .models import Charge, Org, Payment, Unit
+from .models import Charge, Expense, GatePass, Org, Payment, Remittance, Unit
 from .notify import notify
 
 ZERO = Decimal("0")
@@ -139,14 +139,45 @@ def statement(unit):
 
 
 def monthly(org, year):
-    from .models import Expense
-
-    def by_month(qs):
-        return {r["date__month"]: r["t"] for r in qs.filter(org=org, date__year=year).order_by().values("date__month").annotate(t=Sum("amount"))}
+    """Income and spending per month. Entry fees are money too, but they never settle anyone's dues."""
+    def by_month(qs, amount="amount"):
+        return {r["date__month"]: r["t"] for r in qs.filter(org=org, date__year=year).order_by().values("date__month").annotate(t=Sum(amount))}
 
     billed, got, spent = by_month(Charge.objects), by_month(Payment.objects.filter(status="verified")), by_month(Expense.objects)
+    fees = by_month(GatePass.objects.filter(fee__gt=0), "fee")
     return [
-        {"month": date(year, m, 1), "billed": billed.get(m, ZERO), "collected": got.get(m, ZERO),
-         "spent": spent.get(m, ZERO), "net": got.get(m, ZERO) - spent.get(m, ZERO)}
+        {"month": date(year, m, 1), "billed": billed.get(m, ZERO), "collected": got.get(m, ZERO), "fees": fees.get(m, ZERO),
+         "spent": spent.get(m, ZERO), "net": got.get(m, ZERO) + fees.get(m, ZERO) - spent.get(m, ZERO)}
         for m in range(1, 13)
     ]
+
+
+def cash_items(org):
+    """Cash taken by staff and not yet handed over: (payments, entry fees)."""
+    return (Payment.objects.filter(org=org, status="verified", method="cash", remittance=None, created_by__isnull=False).exclude(source=""),
+            GatePass.objects.filter(org=org, fee__gt=0, remittance=None, fee_by__isnull=False))
+
+
+def cash_on_hand(org):
+    """{user_id: (amount, number of items)}"""
+    out = defaultdict(lambda: (ZERO, 0))
+    payments, passes = cash_items(org)
+    for rows, who, amount in ((payments, "created_by", "amount"), (passes, "fee_by", "fee")):
+        for uid, total, n in rows.order_by().values_list(who).annotate(Sum(amount), Count("id")):
+            out[uid] = (out[uid][0] + total, out[uid][1] + n)
+    return out
+
+
+@transaction.atomic
+def receive_cash(org, member, receiver, expected):
+    """Marks everything `member` holds as handed over. Returns None if the amount changed since it was counted."""
+    payments, passes = cash_items(org)
+    payments = list(payments.filter(created_by=member).select_for_update())
+    passes = list(passes.filter(fee_by=member).select_for_update())
+    total = sum((p.amount for p in payments), ZERO) + sum((p.fee for p in passes), ZERO)
+    if not total or total != expected:
+        return None
+    done = Remittance.objects.create(org=org, created_by=receiver, member=member, amount=total, items=len(payments) + len(passes))
+    Payment.objects.filter(pk__in=[p.pk for p in payments]).update(remittance=done)
+    GatePass.objects.filter(pk__in=[p.pk for p in passes]).update(remittance=done)
+    return done

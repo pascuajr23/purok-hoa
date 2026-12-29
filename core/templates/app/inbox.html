@@ -1,2 +1,0 @@
-{% extends "app/base.html" %}{% block heading %}Messages{% endblock %}
-{% block main %}<div class="head"><h1>Messages</h1></div><ul class="rows" style="max-width:720px">{% for n in items %}<li><div class="split"><a href="{{ n.path }}">{% if not n.read_at %}<strong>{{ n.title }}</strong>{% else %}{{ n.title }}{% endif %}</a><span>{{ n.created_at|date:"M j" }}</span></div><p>{{ n.body|truncatewords:40 }}</p></li>{% empty %}<li>No messages yet.</li>{% endfor %}</ul>{% endblock %}

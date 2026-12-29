@@ -104,6 +104,8 @@ class User(AbstractUser):
     class Role(models.TextChoices):
         ADMIN = "admin", "Administrator"
         OFFICER = "officer", "Officer"
+        CASHIER = "cashier", "Cashier"
+        COLLECTOR = "collector", "Collector"
         GUARD = "guard", "Guard"
         RESIDENT = "resident", "Homeowner"
 
@@ -111,6 +113,8 @@ class User(AbstractUser):
     username = models.CharField(max_length=300, unique=True)
     org = models.ForeignKey(Org, null=True, blank=True, on_delete=models.CASCADE, related_name="users")
     role = models.CharField(max_length=10, choices=Role, default=Role.RESIDENT)
+    # Only what differs from the role's defaults in modules.ROLE_ACCESS.
+    access = models.JSONField(default=dict, blank=True)
 
     @staticmethod
     def username_for(org, email):
@@ -239,6 +243,14 @@ class Charge(UnitRecord):
             raise ValidationError({"amount": "Enter an amount above zero. Only adjustments can be negative."})
 
 
+class Remittance(Tenant):
+    """Cash a cashier, collector or guard handed over. created_by is whoever received it."""
+
+    member = models.ForeignKey(User, null=True, on_delete=models.SET_NULL, related_name="remittances")
+    amount = money("amount")
+    items = models.PositiveIntegerField()
+
+
 class Payment(UnitRecord):
     class Status(models.TextChoices):
         PENDING = "pending", "For checking"
@@ -260,12 +272,32 @@ class Payment(UnitRecord):
     or_number = models.CharField("official receipt no.", max_length=40, blank=True)
     status = models.CharField(max_length=10, choices=Status, default=Status.PENDING)
     notes = models.TextField(blank=True)
+    # Set when a cashier or collector took the money, so their cash can be accounted for.
+    source = models.CharField(max_length=6, choices=[("office", "At the office"), ("field", "House to house")], blank=True, editable=False)
+    remittance = models.ForeignKey(Remittance, null=True, editable=False, on_delete=models.SET_NULL, related_name="payments")
 
     class Meta(UnitRecord.Meta):
         ordering = ["-date", "-id"]
 
     def __str__(self):
         return f"₱{self.amount:,.2f} from {self.unit}"
+
+
+class Visit(UnitRecord):
+    """A collector's stop at a house that didn't end in a payment."""
+
+    class Outcome(models.TextChoices):
+        AWAY = "away", "Nobody home"
+        PROMISED = "promised", "Promised to pay"
+        REFUSED = "refused", "Won't pay for now"
+
+    outcome = models.CharField("what happened", max_length=10, choices=Outcome, default=Outcome.AWAY)
+    promised = models.DateField("promised date", null=True, blank=True)
+    notes = models.CharField(max_length=200, blank=True)
+
+    def clean(self):
+        if self.outcome == self.Outcome.PROMISED and not self.promised:
+            raise ValidationError({"promised": "Enter the date they promised to pay."})
 
 
 class Expense(Tenant):
@@ -306,6 +338,8 @@ class Vehicle(UnitRecord):
         APPROVED = "approved", "Approved"
         REJECTED = "rejected", "Rejected"
 
+    resident = models.ForeignKey(Resident, null=True, blank=True, on_delete=models.SET_NULL, related_name="vehicles", verbose_name="used by",
+                                 help_text="The person in this unit who drives it.")
     plate = models.CharField("plate number", max_length=20)
     kind = models.CharField("type", max_length=12, choices=Kind, default=Kind.CAR)
     make = models.CharField("make and model", max_length=80)
@@ -322,6 +356,8 @@ class Vehicle(UnitRecord):
 
     def clean(self):
         self.plate = self.plate.upper().replace(" ", "").replace("-", "")
+        if self.resident_id and self.unit_id and self.resident.unit_id != self.unit_id:
+            raise ValidationError({"resident": f"{self.resident} belongs to {self.resident.unit}. Pick someone from this unit."})
 
 
 class Complaint(UnitRecord):
@@ -439,6 +475,24 @@ class Booking(UnitRecord):
             raise ValidationError(f"Already booked from {clash.start:%-I:%M %p} to {clash.end:%-I:%M %p}. Pick another time.")
 
 
+class VisitorType(Tenant):
+    DEFAULTS = ["Guest", "Delivery rider", "Ride or taxi", "Contractor or worker", "Service or repair"]
+
+    name = models.CharField(max_length=60)
+    fee = models.DecimalField("entry fee", max_digits=8, decimal_places=2, default=0, validators=[MinValueValidator(0)],
+                              help_text="The guard collects this when they let the visitor in. Use 0 for no fee.")
+
+    class Meta(Tenant.Meta):
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.name} (₱{self.fee:,.2f} entry fee)" if self.fee else self.name
+
+    @classmethod
+    def seed(cls, org):
+        cls.objects.bulk_create(cls(org=org, name=n) for n in cls.DEFAULTS)
+
+
 class GatePass(UnitRecord):
     class Status(models.TextChoices):
         EXPECTED = "expected", "Expected"
@@ -446,6 +500,7 @@ class GatePass(UnitRecord):
         LEFT = "left", "Left"
         CANCELLED = "cancelled", "Cancelled"
 
+    type = models.ForeignKey(VisitorType, null=True, blank=True, on_delete=models.PROTECT, verbose_name="visitor type")
     visitor = models.CharField("visitor name", max_length=120)
     purpose = models.CharField(max_length=140, blank=True, help_text="Such as delivery, family visit or repair.")
     plate = models.CharField("plate number", max_length=20, blank=True)
@@ -454,6 +509,9 @@ class GatePass(UnitRecord):
     status = models.CharField(max_length=10, choices=Status, default=Status.EXPECTED, editable=False)
     time_in = models.DateTimeField(null=True, editable=False)
     time_out = models.DateTimeField(null=True, editable=False)
+    fee = models.DecimalField("entry fee paid", max_digits=8, decimal_places=2, default=0, editable=False)
+    fee_by = models.ForeignKey(User, null=True, editable=False, on_delete=models.SET_NULL, related_name="+")
+    remittance = models.ForeignKey(Remittance, null=True, editable=False, on_delete=models.SET_NULL, related_name="passes")
 
     class Meta(UnitRecord.Meta):
         ordering = ["-date", "-id"]
@@ -561,6 +619,86 @@ class WorkOrder(Tenant):
 
     def __str__(self):
         return self.title
+
+
+class Incident(Tenant):
+    class Kind(models.TextChoices):
+        DISTURBANCE = "disturbance", "Disturbance"
+        THEFT = "theft", "Theft or loss"
+        ACCIDENT = "accident", "Accident"
+        DAMAGE = "damage", "Damage"
+        PATROL = "patrol", "Patrol note"
+        OTHER = "other", "Other"
+
+    class Status(models.TextChoices):
+        OPEN = "open", "Open"
+        RESOLVED = "resolved", "Closed"
+
+    title = models.CharField("what happened", max_length=140)
+    kind = models.CharField("type", max_length=12, choices=Kind, default=Kind.OTHER)
+    date = models.DateField(default=today)
+    time = models.TimeField(null=True, blank=True)
+    location = models.CharField(max_length=120, blank=True)
+    people = models.CharField("people involved", max_length=200, blank=True)
+    details = models.TextField()
+    photo = upload("photo")
+    status = models.CharField(max_length=10, choices=Status, default=Status.OPEN)
+    action = models.TextField("action taken", blank=True)
+
+    class Meta(Tenant.Meta):
+        ordering = ["-date", "-id"]
+
+    def __str__(self):
+        return self.title
+
+
+class Event(Tenant):
+    title = models.CharField(max_length=140)
+    date = models.DateField()
+    start = models.TimeField("starts", null=True, blank=True)
+    place = models.CharField(max_length=120, blank=True)
+    details = models.TextField(blank=True)
+
+    class Meta(Tenant.Meta):
+        ordering = ["-date", "start"]
+
+    def __str__(self):
+        return self.title
+
+
+class Contact(Tenant):
+    name = models.CharField(max_length=120)
+    service = models.CharField(max_length=80, help_text="Such as barangay, police, hospital or electrician.")
+    phone = models.CharField(max_length=60)
+    notes = models.CharField(max_length=200, blank=True)
+
+    class Meta(Tenant.Meta):
+        ordering = ["service", "name"]
+
+    def __str__(self):
+        return self.name
+
+
+class Asset(Tenant):
+    class Status(models.TextChoices):
+        ACTIVE = "active", "In use"
+        REPAIR = "repair", "For repair"
+        GONE = "gone", "Disposed or lost"
+
+    name = models.CharField("item", max_length=120)
+    quantity = models.PositiveIntegerField(default=1)
+    location = models.CharField(max_length=120, blank=True)
+    keeper = models.CharField("kept by", max_length=120, blank=True)
+    bought = models.DateField("date bought", null=True, blank=True)
+    cost = models.DecimalField(max_digits=12, decimal_places=2, default=0, validators=[MinValueValidator(0)])
+    status = models.CharField(max_length=10, choices=Status, default=Status.ACTIVE)
+    notes = models.TextField(blank=True)
+
+    class Meta(Tenant.Meta):
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
 
 
 class Notification(models.Model):

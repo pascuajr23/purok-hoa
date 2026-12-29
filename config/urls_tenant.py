@@ -1,8 +1,9 @@
 from django.contrib.auth.views import LogoutView
 from django.urls import path
 
-from core import accounts, views
+from core import accounts, desk, views
 
+handler404 = "core.pages.not_found"
 urlpatterns = [
     path("login/", accounts.login_view, name="login"),
     path("logout/", LogoutView.as_view(next_page="login"), name="logout"),
@@ -23,10 +24,18 @@ urlpatterns = [
     path("billing/run/", views.run_billing, name="run_billing"),
     path("delinquencies/", views.delinquencies, name="delinquencies"),
     path("reports/", views.reports, name="reports"),
-    path("gate/", views.gate, name="gate"),
-    path("gate/<slug:code>/", views.gate_pass, name="gate_pass"),
+    path("links/", views.links, name="links"),
+    path("collect/", desk.collect, name="collect"),
+    path("collect/<int:pk>/", desk.collect_unit, name="collect_unit"),
+    path("route/", desk.route, name="route"),
+    path("receipt/<int:pk>/", desk.receipt, name="receipt"),
+    path("cash/", desk.cash, name="cash"),
+    path("gate/", desk.gate, name="gate"),
+    path("gate/<slug:code>/", desk.gate_pass, name="gate_pass"),
     path("inbox/", views.inbox, name="inbox"),
     path("team/", views.team, name="team"),
+    path("team/new/", views.team_new),
+    path("team/<int:pk>/", views.team_member, name="team_member"),
     path("settings/", views.org_settings, name="settings"),
     path("activity/", views.activity, name="activity"),
     path("import/", views.import_units, name="import"),

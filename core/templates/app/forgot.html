@@ -1,2 +1,0 @@
-{% extends "base.html" %}{% block title %}Reset password | {{ org.name }}{% endblock %}
-{% block body %}<main class="narrow"><a class="logo" href="/">{% include "logo.html" %}{{ org.name }}</a><h1>Reset your password</h1><p>We'll email you a link to set a new one.</p><form method="post">{% csrf_token %}{% include "fields.html" %}<button class="btn">Send link</button></form></main>{% endblock %}

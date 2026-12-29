@@ -20,18 +20,17 @@ INTERNAL_HOST = env("INTERNAL_HOST", "web")
 ALLOWED_HOSTS = [ROOT_DOMAIN, f".{ROOT_DOMAIN}", INTERNAL_HOST]
 
 INSTALLED_APPS = [
-    "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
-    "django.contrib.humanize",
     "core",
 ]
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
+    "django.middleware.gzip.GZipMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -49,9 +48,6 @@ TEMPLATES = [
         "OPTIONS": {
             "context_processors": [
                 "django.template.context_processors.request",
-                "django.contrib.auth.context_processors.auth",
-                "django.contrib.messages.context_processors.messages",
-                "core.middleware.site_context",
             ]
         },
     }
@@ -72,7 +68,7 @@ else:
     DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}}
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 # Shared by all gunicorn workers, so sign-in throttling counts correctly.
-CACHES = {"default": {"BACKEND": "django.core.cache.backends.db.DatabaseCache", "LOCATION": "cache"}}
+CACHES = {"default": {"BACKEND": "django.core.cache.backends.db.DatabaseCache", "LOCATION": "cache", "OPTIONS": {"MAX_ENTRIES": 20000}}}
 
 AUTH_USER_MODEL = "core.User"
 AUTH_PASSWORD_VALIDATORS = [
@@ -87,6 +83,8 @@ USE_TZ = True
 
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
+# Vite already puts a content hash in these names, so browsers can keep them for good.
+WHITENOISE_IMMUTABLE_FILE_TEST = r"^.*/dist/assets/.+$|^.+\.[0-9a-f]{12}\..+$"
 # Uploads are never served directly; core.views.file_view checks access first.
 MEDIA_ROOT = Path(env("MEDIA_ROOT", BASE_DIR / "media"))
 if not DEBUG:

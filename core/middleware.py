@@ -1,8 +1,8 @@
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
-from django.shortcuts import render
 
 from .models import Org
+from .pages import message_page
 
 
 class TenantMiddleware:
@@ -18,29 +18,13 @@ class TenantMiddleware:
             return self.get_response(request)
         request.org = Org.objects.filter(slug=host.removesuffix(f".{settings.ROOT_DOMAIN}")).first()
         if not request.org:
-            return render(request, "root/no_org.html", {"host": host}, status=404)
+            return message_page(request, "No association here yet", f"There is no portal at {host}. Check the spelling, or ask your HOA office for the right address.", status=404,
+                                link=[f"{settings.SITE_SCHEME}://{settings.ROOT_DOMAIN}{settings.SITE_PORT}/find/", "Find your association"])
         if not request.org.is_open:
-            return render(request, "root/paused.html", status=403)
+            return message_page(request, "This portal is paused", "The association's subscription needs renewing. All records are safe. Officers can write to "
+                                f"{settings.CONTACT_EMAIL} to turn it back on.", status=403)
         request.urlconf = "config.urls_tenant"
         # A session from one association must never count as signed in on another.
         if request.user.is_authenticated and request.user.org_id != request.org.pk:
             request.user = AnonymousUser()
         return self.get_response(request)
-
-
-def site_context(request):
-    ctx = {
-        "SITE_NAME": settings.SITE_NAME,
-        "ROOT_DOMAIN": settings.ROOT_DOMAIN,
-        "ROOT_URL": f"{settings.SITE_SCHEME}://{settings.ROOT_DOMAIN}{settings.SITE_PORT}",
-        "CONTACT_EMAIL": settings.CONTACT_EMAIL,
-        "TRIAL_DAYS": settings.TRIAL_DAYS,
-        "org": getattr(request, "org", None),
-    }
-    user = getattr(request, "user", None)
-    if ctx["org"] and user and user.is_authenticated:
-        from .modules import nav
-
-        ctx["nav"] = nav(user)
-        ctx["unread"] = user.notifications.filter(read_at=None).count()
-    return ctx

@@ -23,16 +23,18 @@ class Module:
     edit_fields: list | None = None  # officers, after creation; defaults to `fields`
     resident_fields: list | None = None
     resident: str | None = None
-    guard: str | None = None
     scope: str = "org"  # what homeowners see: "org", their "unit", or only what they created ("creator")
     resident_filter: Q = field(default_factory=Q)
     guard_filter: Q = field(default_factory=Q)
-    initial: dict = field(default_factory=dict)  # officer form defaults
+    initial: dict = field(default_factory=dict)  # form defaults for people who manage the list
     can_delete: bool = True
     after_create: object = None
 
     def level(self, user):
-        return "manage" if user.manages else getattr(self, user.role, None)
+        if user.role == "resident":
+            return self.resident
+        level = access(user).get(self.key)
+        return level if level in LEVELS else None
 
     def can(self, user, need):
         level = self.level(user)
@@ -44,7 +46,7 @@ class Module:
             qs = qs.select_related("unit")
         if user.role == "guard":
             return qs.filter(self.guard_filter)
-        if user.manages:
+        if user.role != "resident":
             return qs
         qs = qs.filter(self.resident_filter)
         if self.scope == "unit":
@@ -52,7 +54,8 @@ class Module:
         return qs.filter(created_by=user) if self.scope == "creator" else qs
 
     def form_fields(self, user, creating):
-        if not user.manages and self.resident_fields is not None and user.role == "resident":
+        # People who can only add don't decide statuses, so their entries wait for someone who manages the list.
+        if not self.can(user, "manage") and self.resident_fields is not None:
             return self.resident_fields
         return self.fields if creating or self.edit_fields is None else self.edit_fields
 
@@ -67,6 +70,11 @@ def announce(a, request):
 
 def announce_poll(p, request):
     notify(p.org, everyone(p.org).filter(kind="owner"), f"Vote now: {p.question}", f"Voting closes on {p.closes:%B %-d, %Y}.", f"/m/polls/{p.pk}/")
+
+
+def announce_event(e, request):
+    when = f"{e.date:%B %-d, %Y}" + (f" at {e.start:%-I:%M %p}" if e.start else "")
+    notify(e.org, everyone(e.org), f"{e.title}, {when}", f"{e.place}\n{e.details}".strip(), f"/m/events/{e.pk}/")
 
 
 def record_violation(v, request):
@@ -84,9 +92,9 @@ MODULES = {
         ["unit", "name", "kind", "relationship", "email", "phone", "moved_in", "contract_start", "contract_end", "contract", "is_current", "moved_out"],
         ["name", "email", "phone", "unit__block", "unit__lot"]),
     "vehicles": Module(m.Vehicle, "Vehicles", "vehicle", "Records", "Registered cars and motorcycles appear here.",
-        ["plate", "unit", "kind", "make", "sticker", "status"], ["unit", "plate", "kind", "make", "color", "registration", "sticker", "status"],
-        ["plate", "make", "sticker", "unit__block", "unit__lot"], resident_fields=["unit", "plate", "kind", "make", "color", "registration"],
-        resident="create", guard="read", scope="unit", guard_filter=Q(status="approved"), initial={"status": "approved"}),
+        ["plate", "unit", "resident", "make", "sticker", "status"], ["unit", "resident", "plate", "kind", "make", "color", "registration", "sticker", "status"],
+        ["plate", "make", "sticker", "unit__block", "unit__lot"], resident_fields=["unit", "resident", "plate", "kind", "make", "color", "registration"],
+        resident="create", scope="unit", guard_filter=Q(status="approved"), initial={"status": "approved"}),
     "payments": Module(m.Payment, "Payments", "payment", "Money", "Payments you record or homeowners send appear here.",
         ["date", "unit", "amount", "method", "reference", "status"], ["unit", "amount", "date", "method", "reference", "or_number", "proof", "status", "notes"],
         ["reference", "or_number", "unit__block", "unit__lot"], edit_fields=["status", "or_number", "notes"],
@@ -98,6 +106,8 @@ MODULES = {
         ["date", "category", "payee", "description", "amount"], ["date", "category", "payee", "description", "amount", "reference", "receipt"], ["payee", "description", "reference"]),
     "announcements": Module(m.Announcement, "Announcements", "announcement", "Community", "No announcements yet.",
         ["title", "pinned", "created_at"], ["title", "body", "pinned", "send_sms"], ["title", "body"], edit_fields=["title", "body", "pinned"], resident="read", after_create=announce),
+    "events": Module(m.Event, "Events", "event", "Community", "Add assemblies, clean-up drives and garbage schedules.",
+        ["title", "date", "start", "place"], ["title", "date", "start", "place", "details"], ["title", "place"], resident="read", after_create=announce_event),
     "complaints": Module(m.Complaint, "Complaints & requests", "complaint", "Community", "No complaints filed.",
         ["subject", "unit", "category", "created_at", "status"], ["unit", "subject", "category", "details", "attachment", "status", "response"],
         ["subject", "details", "unit__block", "unit__lot"], edit_fields=["category", "status", "response"],
@@ -111,8 +121,13 @@ MODULES = {
     "polls": Module(m.Poll, "Votes & polls", "poll", "Community", "Ask homeowners to decide something. Each unit gets one vote.",
         ["question", "closes"], ["question", "details", "options", "closes"], ["question"], edit_fields=["details", "closes"], resident="read", after_create=announce_poll),
     "passes": Module(m.GatePass, "Gate passes", "gate pass", "Security", "Create a pass before your visitor arrives.",
-        ["visitor", "unit", "date", "purpose", "status"], ["unit", "visitor", "purpose", "plate", "date"], ["visitor", "plate", "code", "unit__block", "unit__lot"],
-        resident="create", guard="create", scope="creator"),
+        ["visitor", "type", "unit", "date", "status"], ["unit", "type", "visitor", "purpose", "plate", "date"], ["visitor", "plate", "code", "unit__block", "unit__lot"],
+        resident="create", scope="creator"),
+    "visitor-types": Module(m.VisitorType, "Visitor types & fees", "visitor type", "Security", "Add types such as guest or delivery rider.", ["name", "fee"], ["name", "fee"]),
+    "incidents": Module(m.Incident, "Incident log", "incident", "Security", "Guards and officers record incidents and patrol notes here.",
+        ["date", "title", "kind", "location", "status"], ["title", "kind", "date", "time", "location", "people", "details", "photo", "status", "action"],
+        ["title", "location", "people", "details"], edit_fields=["kind", "location", "people", "status", "action"],
+        resident_fields=["title", "kind", "date", "time", "location", "people", "details", "photo"], can_delete=False),
     "violations": Module(m.Violation, "Violations", "violation", "Security", "No violations recorded.",
         ["date", "unit", "rule", "fine", "status"], ["unit", "date", "rule", "details", "photo", "fine", "status", "resolution"], ["rule", "unit__block", "unit__lot"],
         edit_fields=["details", "status", "resolution"], resident="read", scope="unit", can_delete=False, after_create=record_violation),
@@ -121,35 +136,79 @@ MODULES = {
         ["project", "contractor", "unit__block", "unit__lot"], resident="read", scope="unit"),
     "maintenance": Module(m.WorkOrder, "Maintenance", "job", "Property", "Track repairs to streetlights, roads and common areas.",
         ["title", "location", "assigned_to", "due", "cost", "status"], ["title", "location", "details", "assigned_to", "due", "cost", "photo", "status"], ["title", "location", "assigned_to"]),
+    "assets": Module(m.Asset, "Assets & equipment", "asset", "Property", "List what the association owns, from radios to the lawn mower.",
+        ["name", "quantity", "location", "keeper", "status"], ["name", "quantity", "location", "keeper", "bought", "cost", "status", "notes"], ["name", "location", "keeper"]),
     "documents": Module(m.Document, "Minutes & documents", "document", "Governance", "Keep minutes, resolutions and by-laws here.",
         ["title", "kind", "date", "public"], ["title", "kind", "date", "summary", "file", "public"], ["title", "summary"], resident="read", resident_filter=Q(public=True)),
     "board": Module(m.BoardMember, "Board directory", "board member", "Governance", "List your officers so homeowners know who to contact.",
         ["name", "position", "phone", "email"], ["name", "position", "phone", "email", "term_start", "term_end"], ["name", "position"], resident="read"),
+    "contacts": Module(m.Contact, "Hotlines & services", "contact", "Governance", "Add the barangay, police, hospital and trusted repair people.",
+        ["name", "service", "phone"], ["name", "service", "phone", "notes"], ["name", "service"], resident="read"),
 }
 for _key, _mod in MODULES.items():
     _mod.key = _key
 
+# Things that aren't a list of records. An administrator can switch each one on or off per person.
+ABILITIES = {
+    "collect": ("Accept payments at the office", "Look up a unit, take a payment and print a receipt."),
+    "route": ("Collect house to house", "See which houses have a balance, take payments and log visits."),
+    "gate": ("Work the gate", "Log visitors, let them in and out, and collect entry fees."),
+    "cash": ("Receive collected cash", "Count and accept cash from cashiers, collectors and guards."),
+    "billing": ("Bill dues and penalties", "Create this month's charges for every unit."),
+    "reports": ("See finances", "Dashboard totals, overdue accounts and financial reports."),
+    "import": ("Import units", "Add many units from a spreadsheet."),
+    "activity": ("See the activity log", "Every change and who made it."),
+}
+EVERYTHING = {**dict.fromkeys(MODULES, "manage"), **dict.fromkeys(ABILITIES, True)}
+ROLE_ACCESS = {
+    "admin": EVERYTHING,
+    "officer": EVERYTHING,
+    "cashier": {"collect": True},
+    "collector": {"route": True},
+    "guard": {"gate": True, "passes": "create", "vehicles": "read", "incidents": "create"},
+    "resident": {},
+}
+
+
+def access(user):
+    """{module or ability: level or bool} for staff. Administrators can't be limited, homeowners can't be widened."""
+    base = ROLE_ACCESS[user.role]
+    return base if user.role in ("admin", "resident") else {**base, **user.access}
+
+
+def allowed(user, *abilities):
+    return any(access(user).get(a) is True for a in abilities)
+
+
+def sees_money(user):
+    return allowed(user, "collect", "route", "reports") or MODULES["charges"].can(user, "read")
+
 
 def nav(user):
     """[(group, [(url, label)])] for the sidebar."""
-    items = {}
-    if user.manages:
-        items["Overview"] = [("/", "Dashboard")]
+    if user.role == "resident":
+        items = {"Overview": [("/", "Home")]}
+    else:
+        items = {"Overview": [("/", "Dashboard")] if user.manages else []}
+        if all(MODULES[k].can(user, "read") for k in ("units", "residents", "vehicles")):
+            items["Overview"].append(("/links/", "Linked records"))
+        for ability, url, label in (("collect", "/collect/", "Accept payments"), ("route", "/route/", "Collection route"), ("gate", "/gate/", "Gate")):
+            if allowed(user, ability):
+                items["Overview"].append((url, label))
         if user.units().exists():
             items["Overview"].append(("/home/", "My home"))
-    elif user.role == "guard":
-        items["Overview"] = [("/", "Gate")]
-    else:
-        items["Overview"] = [("/", "Home")]
     for key, mod in MODULES.items():
         if mod.can(user, "read"):
             items.setdefault(mod.group, []).append((f"/m/{key}/", mod.title))
-    if user.manages:
-        items["Money"] += [("/delinquencies/", "Overdue accounts"), ("/reports/", "Reports")]
-        items["Security"].insert(0, ("/gate/", "Gate log"))
-        items["Settings"] = [("/import/", "Import"), ("/activity/", "Activity log")]
-        if user.role == "admin":
-            items["Settings"] += [("/team/", "Officers & guards"), ("/settings/", "Association settings")]
+    if allowed(user, "cash"):
+        items.setdefault("Money", []).append(("/cash/", "Cash turnover"))
+    if allowed(user, "reports"):
+        items.setdefault("Money", []).extend([("/delinquencies/", "Overdue accounts"), ("/reports/", "Reports")])
     elif user.role == "resident" and user.org.share_finances:
         items["Governance"].append(("/reports/", "Financial report"))
-    return list(items.items())
+    settings = [(url, label) for ability, url, label in (("import", "/import/", "Import"), ("activity", "/activity/", "Activity log")) if allowed(user, ability)]
+    if user.role == "admin":
+        settings += [("/team/", "Staff & permissions"), ("/settings/", "Association settings")]
+    if settings:
+        items["Settings"] = settings
+    return [(group, links) for group, links in items.items() if links]

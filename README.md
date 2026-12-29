@@ -4,6 +4,7 @@ One website for many homeowners associations. You create each one at `/platform/
 
 ## Run it on your computer
 
+    (cd frontend && npm ci && npm run build)
     export DEBUG=1
     uv run manage.py migrate && uv run manage.py createcachetable && uv run manage.py demo
     uv run manage.py runserver
@@ -13,6 +14,7 @@ One website for many homeowners associations. You create each one at `/platform/
 - Create your owner account with `uv run manage.py createsuperuser`, then add associations at http://localhost:8000/platform/.
 - Emails, including password links, print in the terminal.
 - `uv run manage.py worker` sends queued messages and runs automatic billing.
+- Working on the screens: `cd frontend && npm run watch`, then reload the page. Run `npm run build` once at the end, because it also draws the landing page ahead of time.
 - Tests: `uv run manage.py test --parallel`
 
 ## Put it on your server
@@ -28,8 +30,22 @@ If nginx or another program already uses ports 80 and 443, remove the `caddy` se
 
 Back up daily: `docker compose exec -T db pg_dump -U hoa hoa > backup.sql`, plus the `media` volume, which holds uploads.
 
+## Staff and permissions
+
+An administrator adds staff under Staff & permissions. Each role is a starting point, and any person's access can be changed there.
+
+- Cashier: finds a unit, takes the payment at the office, prints the receipt.
+- Collector: sees which houses have a balance, street by street, takes payments and logs visits.
+- Guard: logs visitors by type, collects entry fees, checks plates, writes incidents. Set the fees under Visitor types & fees.
+- Officer: all records, money and reports, but not settings or staff.
+
+Cash that anyone collects stays under their name until an officer receives it in Cash turnover.
+
 ## Where things are
 
-- `core/modules.py`: every record type and who can see or change it. Start here to add a feature.
+- `core/modules.py`: every record type and who can see or change it. It also holds the roles. Start here to add a feature.
 - `core/billing.py`: dues, penalties, balances and reports.
+- `core/desk.py`: the cashier, collector, cash turnover and gate screens. `core/platform.py`: the owner's pages.
+- `core/pages.py`: how a view hands its data to React. The first visit gets HTML with the data inside, later ones get only the data.
+- `frontend/src`: the React screens. `store.js` moves between pages and runs the side panel, `ui.jsx` has the shared parts.
 - `core/middleware.py`: subdomain to association.
