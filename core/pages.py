@@ -5,6 +5,7 @@ Later clicks send the X-Purok header and get only the props, as JSON. Permission
 """
 
 import datetime
+import hashlib
 import json
 import re
 from decimal import Decimal
@@ -111,17 +112,26 @@ def form_json(form):
     return {"fields": out, "errors": list(form.non_field_errors())}
 
 
-def once(request, save):
+def once(request, save, done=""):
     """Runs save() and returns its result (a URL). A form sent twice, as weak signal makes people do, is saved once."""
     key = request.headers.get("X-Once", "")
     key = f"once:{request.user.pk}:{key}" if re.fullmatch(r"[\w-]{8,64}", key) else ""
+    sent = [request.get_full_path(), sorted((k, v) for k, v in request.POST.lists() if k != "csrfmiddlewaretoken"), sorted((k, f.name, f.size) for k, f in request.FILES.items())]
+    digest = hashlib.sha256(repr(sent).encode()).hexdigest()
     with transaction.atomic():
         # The cache lives in the database, so this row is undone too if saving fails.
-        if key and not cache.add(key, "/", 86400):
-            return cache.get(key, "/")
-        url = save()
-        if key:
-            cache.set(key, url, 86400)
+        if key and not cache.add(key, [digest, "/"], 86400):
+            before, url = cache.get(key) or [digest, "/"]
+            if before != digest:
+                # The first reply got lost and the form was changed. Saving both could take a payment twice.
+                messages.error(request, "Your earlier entry was already saved, so this changed one was not. Check the earlier entry, then enter this one again if it's still needed.")
+                return url
+        else:
+            url = save()
+            if key:
+                cache.set(key, [digest, url], 86400)
+    if done:
+        messages.success(request, done)
     return url
 
 

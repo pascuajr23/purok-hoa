@@ -88,7 +88,8 @@ def record_list(request, key):
     if status and statuses:
         rows = rows.filter(status=status)
     if request.GET.get("export"):
-        fields = [f for f in mod.model._meta.fields if f.name not in ("org", "created_by", "user", "period", "code", "remittance", "source", "fee_by")]
+        fields = [f for f in mod.model._meta.fields if f.name not in ("org", "created_by", "user", "period", "code", "remittance", "source", "fee_by")
+                  and not (key == "units" and f.name == "notes" and not mod.can(request.user, "manage"))]
         return csv_response(key, [f.verbose_name for f in fields], ([str(cell(o, f.name)["value"] or "") for f in fields] for o in rows))
     user, creates = request.user, mod.can(request.user, "create")
     cols = []
@@ -212,8 +213,11 @@ def record_form(request, key, pk=None):
                     status_changed(mod, saved)
                 return f"/m/{key}/{saved.pk}/"
 
-            url = save() if pk else once(request, save)
-            messages.success(request, f"{mod.singular.capitalize()} saved.")
+            done = f"{mod.singular.capitalize()} saved."
+            if not pk:
+                return redirect(once(request, save, done))
+            url = save()
+            messages.success(request, done)
             return redirect(url)
     note = ""
     paying = key == "payments" and user.role == "resident"

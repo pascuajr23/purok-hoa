@@ -393,6 +393,23 @@ class Staff(Base):
             res = self.client.post(f"/collect/{self.a['unit'].pk}/", {"what": "pay", "amount": "300", "method": "cash"}, headers={"host": "alpha.localhost", "X-Once": "abcd-1234-efgh"})
             self.assertEqual(res["Location"], f"/receipt/{Payment.objects.get().pk}/")
 
+    def test_a_changed_form_never_reuses_an_earlier_save(self):
+        self.client.force_login(self.a["guard"])
+        for name in ("Xavier", "Yolanda"):
+            res = self.client.post("/gate/", {"unit": self.a["unit"].pk, "visitor": name}, headers={"host": "alpha.localhost", "X-Once": "abcd-1234-efgh"}, follow=True)
+        self.assertEqual(GatePass.objects.get().visitor, "Xavier")
+        self.assertContains(res, "earlier entry was already saved")
+        self.assertNotContains(res, "Yolanda logged in")
+
+    def test_paid_passes_stay_and_unit_notes_stay_private(self):
+        p = GatePass.objects.create(org=self.a["org"], unit=self.a["unit"], visitor="X", fee=50, fee_by=self.a["guard"], status="left")
+        self.go(self.a["admin"], f"/m/passes/{p.pk}/delete/", {})
+        self.assertTrue(GatePass.objects.exists())
+        Unit.objects.update(notes="gate code 99")
+        User.objects.filter(pk=self.a["guard"].pk).update(access={"units": "read"})
+        self.assertNotContains(self.go(User.objects.get(pk=self.a["guard"].pk), "/m/units/?export=1"), "gate code 99")
+        self.assertContains(self.go(self.a["admin"], "/m/units/?export=1"), "gate code 99")
+
     def test_collector_route_and_visits(self):
         self.bill()
         path = f"/collect/{self.a['unit'].pk}/"

@@ -181,6 +181,10 @@ export function start(first) {
   if (panel) fillPanel(panel);
 
   addEventListener("popstate", () => {
+    if (!leaveOk()) {
+      const { page, panel } = state; // the browser has already moved, so put the entry back
+      return history.pushState(panel ? { depth: (history.state?.depth || 0) + 1 } : {}, "", page.url + (panel ? "#" + panel.url : ""));
+    }
     const url = here(), side = hashUrl();
     if (url !== state.page.url) {
       const mine = ++turn, saved = pages.get(url)?.data;

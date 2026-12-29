@@ -97,9 +97,7 @@ def collect_unit(request, pk):
             audit(request, f"Visited {unit}: {v.get_outcome_display().lower()}")
             return request.get_full_path()
 
-        url = once(request, save_visit)
-        messages.success(request, f"Visit to {unit} saved.")
-        return redirect(url)
+        return redirect(once(request, save_visit, f"Visit to {unit} saved."))
     who = payer(unit)
     return page(request, "Pay", {
         "title": str(unit), "sub": ", ".join(x for x in (str(who or ""), unit.street) if x), "phone": who.phone if who else "", "balance": peso(balance), "owes": balance > 0,
@@ -178,9 +176,7 @@ def gate(request):
                 notify(org, p.unit.residents.exclude(kind="household"), f"{p.visitor} has arrived", f"{p.type.name if p.type else 'Visitor'}, logged at the gate for {p.unit}.", "/")
                 return "/gate/"
 
-            url = once(request, save)
-            messages.success(request, f"{form.instance.visitor} logged in.")
-            return redirect(url)
+            return redirect(once(request, save, f"{form.instance.visitor} logged in."))
     base = GatePass.objects.filter(org=org).select_related("unit", "type")
     passes = base.filter(Q(date=today) | Q(status="inside")).exclude(status="cancelled")
     vehicles = []

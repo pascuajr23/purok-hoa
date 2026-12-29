@@ -122,7 +122,7 @@ MODULES = {
         ["question", "closes"], ["question", "details", "options", "closes"], ["question"], edit_fields=["details", "closes"], resident="read", after_create=announce_poll),
     "passes": Module(m.GatePass, "Gate passes", "gate pass", "Security", "Create a pass before your visitor arrives.",
         ["visitor", "type", "unit", "date", "status"], ["unit", "type", "visitor", "purpose", "plate", "date"], ["visitor", "plate", "code", "unit__block", "unit__lot"],
-        resident="create", scope="creator"),
+        resident="create", scope="creator", can_delete=False),  # a deleted pass would take its entry fee with it
     "visitor-types": Module(m.VisitorType, "Visitor types & fees", "visitor type", "Security", "Add types such as guest or delivery rider.", ["name", "fee"], ["name", "fee"]),
     "incidents": Module(m.Incident, "Incident log", "incident", "Security", "Guards and officers record incidents and patrol notes here.",
         ["date", "title", "kind", "location", "status"], ["title", "kind", "date", "time", "location", "people", "details", "photo", "status", "action"],
