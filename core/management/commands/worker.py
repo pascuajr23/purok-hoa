@@ -1,12 +1,14 @@
 import logging
 import time
+from datetime import timedelta
 
+from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import close_old_connections
 from django.utils import timezone
 
 from core.billing import apply_penalties, generate_dues
-from core.models import Org
+from core.models import Notification, Org, User
 from core.notify import deliver
 
 log = logging.getLogger(__name__)
@@ -22,6 +24,17 @@ def bill_all():
                 log.exception("Billing failed for %s", org.slug)
 
 
+def warn_trials():
+    """Tells administrators once, a week ahead, because the whole portal closes when a trial ends."""
+    now = timezone.localdate()
+    for org in Org.objects.filter(status="trial", trial_ends__range=(now, now + timedelta(days=7))):
+        title = f"Your free trial ends on {org.trial_ends:%B %-d, %Y}"
+        for u in User.objects.filter(org=org, role="admin", is_active=True).exclude(notifications__title=title):
+            Notification.objects.create(
+                org=org, user=u, title=title, email=u.email, email_state="queued" if settings.EMAIL_ON else "",
+                body=f"After that day nobody can open the portal, including the guard at the gate. Your records stay safe. To keep it on, write to {settings.CONTACT_EMAIL}.")
+
+
 class Command(BaseCommand):
     help = "Sends queued email and SMS every minute, and runs automatic billing every hour."
 
@@ -34,6 +47,7 @@ class Command(BaseCommand):
             close_old_connections()
             try:
                 if tick % 60 == 0:
+                    warn_trials()
                     bill_all()  # safe to repeat: a month can only be billed once
                 deliver()
             except Exception:

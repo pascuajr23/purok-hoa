@@ -56,11 +56,13 @@ const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-$
 // Any Django form. What was typed stays put when the signal drops, and sending again can't save it twice.
 export function Form({ form, submit: label, action, extra, keep, cancel, skip = [], children, hidden }) {
   const place = usePlace(), box = useRef(null), once = useRef(null), typed = useRef(false), sending = useRef(false);
-  const [busy, setBusy] = useState(false), [failed, setFailed] = useState(""), [shown, setShown] = useState({ form, v: 0 });
+  const [busy, setBusy] = useState(false), [failed, setFailed] = useState(""), [shown, setShown] = useState({ form, v: 0, version: form.version });
   useEffect(() => {
     // Fresher data from the server replaces the fields only while nobody has touched them.
-    setShown((s) => (s.form === form ? s : { form, v: typed.current ? s.v : s.v + 1 }));
-    if (form.errors.length || form.fields.some((f) => f.errors.length)) requestAnimationFrame(() => box.current?.querySelector("[aria-invalid], .note.error")?.focus());
+    // The version moves with them, or when the server has just answered this form, so stale typing is never passed off as fresh.
+    const answered = form.errors.length > 0 || form.fields.some((f) => f.errors.length);
+    setShown((s) => (s.form === form ? s : { form, v: typed.current ? s.v : s.v + 1, version: typed.current && !answered ? s.version : form.version }));
+    if (answered) requestAnimationFrame(() => box.current?.querySelector("[aria-invalid], .note.error")?.focus());
   }, [form]);
   useEffect(() => () => { if (typed.current) setDirty(false); }, []);
   async function send(e) {
@@ -71,7 +73,7 @@ export function Form({ form, submit: label, action, extra, keep, cancel, skip = 
     once.current ||= newKey();
     try {
       const data = await submit(action || place.url, new FormData(e.currentTarget, e.nativeEvent.submitter), { side: place.side, once: once.current, keep });
-      if (!hasErrors(data.props)) { once.current = null; typed.current = false; setDirty(false); setShown((s) => ({ ...s, v: s.v + 1 })); }
+      if (!hasErrors(data.props)) { once.current = null; typed.current = false; setDirty(false); setShown((s) => ({ ...s, v: s.v + 1, version: s.form.version })); }
     } catch (err) { setFailed(`${err.message} What you typed is still here.`); }
     sending.current = false;
     setBusy(false);
@@ -79,6 +81,7 @@ export function Form({ form, submit: label, action, extra, keep, cancel, skip = 
   return <form ref={box} key={shown.v} className="form" onSubmit={send} onInput={() => { typed.current = true; setDirty(true); }}>
     {shown.form.errors.length > 0 && <div className="note error" role="alert" tabIndex={-1}>{shown.form.errors.join(" ")}</div>}
     {Object.entries(extra || {}).map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}
+    {shown.version && <input type="hidden" name="version" value={shown.version} />}
     {hidden}
     {shown.form.fields.filter((f) => !skip.includes(f.name)).map((f) => <Field key={f.name} f={f} id={`${place.side ? "p" : "f"}-${f.name}`} />)}
     {children}

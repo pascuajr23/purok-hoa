@@ -54,7 +54,7 @@ def invite(org, name, email, role, password=""):
     user = User(org=org, email=email, first_name=name[:150], role=role)
     user.set_password(password or None)
     user.save()
-    if not password:
+    if not password and settings.EMAIL_ON:
         send_access_link(user, f"You now have an account on the {org} portal.")
     return user, True
 
@@ -127,11 +127,22 @@ def login_view(request):
 def forgot(request):
     form = EmailForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
-        user = User.objects.filter(username=User.username_for(request.org, form.cleaned_data["email"]), is_active=True).first()
-        if user and not throttled("forgot", request, 5):
-            send_access_link(user, "Someone asked to reset your password. If it wasn't you, ignore this email.")
-        messages.success(request, "If that email has an account, a link is on its way.")
-        return redirect("login")
+        username = User.username_for(request.org, form.cleaned_data["email"])
+        if not settings.EMAIL_ON:
+            form.add_error(None, "This site can't send email yet. Ask your HOA office to help you sign in.")
+        # Neighbours often share one connection, so the tight limit is per account.
+        elif throttled("forgot", request, 5, username) or throttled("forgot", request, 50):
+            form.add_error(None, "Too many tries. Wait 15 minutes, then try again.")
+        else:
+            user = User.objects.filter(username=username, is_active=True).first()
+            try:
+                if user:
+                    send_access_link(user, "Someone asked to reset your password. If it wasn't you, ignore this email.")
+                messages.success(request, "If that email has an account, a link is on its way.")
+                return redirect("login")
+            except OSError:
+                log.exception("Password email failed")
+                form.add_error(None, "The email couldn't be sent. Try again later.")
     return page(request, "Plain", {"heading": "Reset your password", "text": "We'll email you a link to set a new one.", "form": form_json(form), "submit": "Send link"}, title="Reset password")
 
 

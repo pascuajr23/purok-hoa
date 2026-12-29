@@ -83,16 +83,37 @@ def _add_charges(org, charges):
     return len(charges)
 
 
+def _start_run(org):
+    """One billing run at a time. Locks the units, not the association, so payments and gate entries can still be saved."""
+    list(Unit.objects.select_for_update(no_key=True).filter(org=org).values_list("pk"))
+    return Org.objects.get(pk=org.pk)
+
+
+def missed_months(org):
+    """Months in the past year with no dues at all, after the first month billed. A paused portal leaves these."""
+    billed = set(Charge.objects.filter(org=org, kind="dues").dates("date", "month"))
+    out, month = [], timezone.localdate()
+    for _ in range(12):
+        month = (month.replace(day=1) - timedelta(days=1)).replace(day=1)
+        if billed and month > min(billed) and month not in billed:
+            out.append(month)
+    return out[::-1]
+
+
 @transaction.atomic
-def generate_dues(org, day):
-    """Bills the month `day` falls in. Billing late never makes dues overdue on arrival."""
-    org = Org.objects.select_for_update().get(pk=org.pk)
+def generate_dues(org, day, missed=False):
+    """Bills the month `day` falls in. Billing late never makes dues overdue on arrival. `missed` bills a past month, today."""
+    org = _start_run(org)
     period = day.replace(day=1)
+    units = Unit.objects.filter(org=org)
+    if missed:
+        day = timezone.localdate()
+        units = units.filter(created_at__date__lt=(period + timedelta(days=32)).replace(day=1))
     billed = Charge.objects.filter(org=org, kind="dues", period=period).values("unit")
     new = [
         Charge(org=org, unit=u, kind="dues", period=period, amount=dues_for(org, u), date=period,
                due_date=max(period.replace(day=org.due_day), day), description=f"Monthly dues, {period:%B %Y}")
-        for u in Unit.objects.filter(org=org).exclude(pk__in=billed) if dues_for(org, u) > 0
+        for u in units.exclude(pk__in=billed) if dues_for(org, u) > 0
     ]
     return _add_charges(org, new)
 
@@ -100,7 +121,7 @@ def generate_dues(org, day):
 @transaction.atomic
 def apply_penalties(org, now=None):
     """One penalty per unit per month, on dues still unpaid after that month's due date plus grace."""
-    org = Org.objects.select_for_update().get(pk=org.pk)
+    org = _start_run(org)
     now, count = now or timezone.localdate(), 0
     if not org.penalty_rate:
         return 0

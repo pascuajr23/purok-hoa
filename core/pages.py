@@ -65,7 +65,7 @@ def cell(obj, name):
         value = day(v)
     elif isinstance(v, datetime.time):
         value = v.strftime("%-I:%M %p")
-    elif isinstance(f, models.DecimalField) and name != "lot_area":
+    elif isinstance(f, models.DecimalField) and name not in ("lot_area", "penalty_rate"):
         kind, value = "money", peso(v) if v is not None else ""
     else:
         value = str(v) if v is not None else ""
@@ -109,7 +109,28 @@ def form_json(form):
         if kind == "select":
             item["choices"] = [[str(v), str(label)] for v, label in bf.field.choices]
         out.append(item)
-    return {"fields": out, "errors": list(form.non_field_errors())}
+    saved = getattr(getattr(form, "instance", None), "pk", None)
+    return {"fields": out, "errors": list(form.non_field_errors()), **({"version": version(form)} if saved else {})}
+
+
+def fingerprint(value):
+    return hashlib.sha256(repr(value).encode()).hexdigest()[:16]
+
+
+def version(form):
+    """Fingerprint of the saved values behind an edit form. Django reads `initial` before applying what was typed."""
+    return fingerprint([(n, str(form.initial.get(n))) for n in form.fields])
+
+
+def stale(request, form):
+    """True, with an error on the form, if someone else saved this record after the person opened it. Call before is_valid()."""
+    sent = request.POST.get("version")
+    if not sent or sent == version(form) or not form.changed_data:
+        return False
+    now = "; ".join(f"{form[n].label}: {cell(form.instance, n)['value'] or 'blank'}" for n in form.changed_data)
+    form.full_clean()
+    form.add_error(None, f"Someone else changed this while you had it open. Saved now: {now}. Save again to replace that with yours, or reload the page to keep it.")
+    return True
 
 
 def once(request, save, done=""):

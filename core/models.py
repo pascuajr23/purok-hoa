@@ -9,7 +9,7 @@ from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
 from django.core.validators import FileExtensionValidator, MaxValueValidator, MinValueValidator
-from django.db import models
+from django.db import models, transaction
 from django.utils import timezone
 
 RESERVED_SLUGS = {
@@ -275,9 +275,19 @@ class Payment(UnitRecord):
     # Set when a cashier or collector took the money, so their cash can be accounted for.
     source = models.CharField(max_length=6, choices=[("office", "At the office"), ("field", "House to house")], blank=True, editable=False)
     remittance = models.ForeignKey(Remittance, null=True, editable=False, on_delete=models.SET_NULL, related_name="payments")
+    receipt_no = models.PositiveIntegerField("portal receipt no.", null=True, editable=False)
 
     class Meta(UnitRecord.Meta):
         ordering = ["-date", "-id"]
+        constraints = [models.UniqueConstraint(fields=["org", "receipt_no"], name="one_payment_per_receipt")]
+
+    def save(self, *args, **kwargs):
+        with transaction.atomic():
+            if self.source and self.receipt_no is None:
+                # Each association counts its own receipts. The lock keeps two cashiers from getting the same number.
+                Org.objects.select_for_update(no_key=True).get(pk=self.org_id)
+                self.receipt_no = (Payment.objects.filter(org_id=self.org_id).aggregate(n=models.Max("receipt_no"))["n"] or 0) + 1
+            super().save(*args, **kwargs)
 
     def __str__(self):
         return f"₱{self.amount:,.2f} from {self.unit}"

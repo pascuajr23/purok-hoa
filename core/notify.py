@@ -6,7 +6,8 @@ from urllib.request import urlopen
 
 from django.conf import settings
 from django.core.mail import send_mail
-from django.db.models import Q
+from django.db.models import F, Q, Window
+from django.db.models.functions import RowNumber
 from django.utils import timezone
 
 from .models import AuditLog, Notification
@@ -26,7 +27,7 @@ def notify(org, residents, title, body="", path="/", sms=False):
         seen.add(key)
         rows.append(Notification(
             org=org, user=r.user, title=title[:200], body=body, path=path, email=email, phone=r.phone,
-            email_state="queued" if email else "", sms_state="queued" if sms and org.sms_enabled and r.phone else "",
+            email_state="queued" if email and settings.EMAIL_ON else "", sms_state="queued" if sms and org.sms_enabled and r.phone else "",
         ))
     Notification.objects.bulk_create(rows)
 
@@ -46,7 +47,9 @@ def send_sms(phone, text):
 
 def deliver():
     """Send queued email and SMS. shortcut: one worker only, add row locking before running two."""
-    for n in Notification.objects.filter(Q(email_state="queued") | Q(sms_state="queued"), retry_at__lte=timezone.now()).select_related("org").order_by("id")[:200]:
+    waiting = Notification.objects.filter(Q(email_state="queued") | Q(sms_state="queued"), retry_at__lte=timezone.now()).select_related("org")
+    # Associations take turns, so one that writes to a thousand people doesn't hold up the rest.
+    for n in waiting.annotate(turn=Window(RowNumber(), partition_by="org", order_by=F("id").asc())).order_by("turn", "id")[:200]:
         n.attempts += 1
         failed = "failed" if n.attempts > len(RETRY_MINUTES) else "queued"
         if failed == "queued":

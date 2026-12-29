@@ -1,5 +1,7 @@
 import re
 import tempfile
+import threading
+import time
 from datetime import date, timedelta
 from decimal import Decimal as D
 from unittest.mock import patch
@@ -7,10 +9,13 @@ from unittest.mock import patch
 from django.core import mail
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase, override_settings
+from django.db import connection
+from django.db.models import ForeignKey
+from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
 from django.utils import timezone
 
-from . import billing
+from . import billing, models
+from .management.commands.worker import warn_trials
 from .modules import MODULES
 from .models import Amenity, AuditLog, Remittance, Visit, VisitorType, Booking, Charge, Complaint, DemoRequest, Document, GatePass, Notification, Org, Payment, Poll, Resident, Unit, User, Vehicle, Violation, Vote
 from .notify import deliver
@@ -501,3 +506,200 @@ class Staff(Base):
         Notification.objects.create(org=self.a["org"], user=self.a["admin"], title="Hi")
         self.client.get("/inbox/", headers={"host": "alpha.localhost", "X-Purok": "1", "X-Prefetch": "1"})
         self.assertIsNone(Notification.objects.get().read_at)
+
+
+def fill(o, word):
+    """One record of every type for this association, each showing `word` in its list."""
+    org, unit, admin = o["org"], o["unit"], o["admin"]
+    Unit.objects.filter(pk=unit.pk).update(street=word)
+    Resident.objects.filter(pk=o["person"].pk).update(name=word)
+    own = {"org": org, "created_by": admin}
+    at = {**own, "unit": unit}
+    kind, court = VisitorType.objects.create(**own, name=word), Amenity.objects.create(**own, name=word)
+    return {
+        "units": unit, "residents": o["person"], "visitor-types": kind, "amenities": court,
+        "vehicles": Vehicle.objects.create(**at, plate=word, make="x"), "payments": Payment.objects.create(**at, amount=77, reference=word, source="office", method="cash", status="verified"),
+        "charges": Charge.objects.create(**at, amount=900, description=word, due_date=TODAY - timedelta(days=40)), "expenses": models.Expense.objects.create(**own, payee=word, amount=9, category="other"),
+        "announcements": models.Announcement.objects.create(**own, title=word, body="x"), "events": models.Event.objects.create(**own, title=word, date=TODAY),
+        "complaints": Complaint.objects.create(**at, subject=word, details="x"), "bookings": Booking.objects.create(**at, amenity=court, date=TODAY, start="09:00", end="10:00"),
+        "polls": Poll.objects.create(**own, question=word, options="x\ny", closes=TODAY), "passes": GatePass.objects.create(**at, visitor=word, type=kind),
+        "incidents": models.Incident.objects.create(**own, title=word, details="x"), "violations": Violation.objects.create(**at, rule=word),
+        "bonds": models.Bond.objects.create(**at, project=word, amount=5), "maintenance": models.WorkOrder.objects.create(**own, title=word),
+        "assets": models.Asset.objects.create(**own, name=word), "documents": Document.objects.create(**own, title=word, kind="form"),
+        "board": models.BoardMember.objects.create(**own, name=word, position="x"), "contacts": models.Contact.objects.create(**own, name=word, service="x", phone="1"),
+    }
+
+
+class ManyAssociations(Base):
+    def test_nothing_of_another_association_can_be_seen_or_changed(self):
+        fill(self.a, "ALPHAWORD")
+        theirs, unit = fill(self.b, "BRAVOWORD"), self.b["unit"].pk
+        self.assertEqual(set(theirs), set(MODULES), "Add the new record type to fill()")
+        saved = lambda: {k: list(m.model.objects.filter(org=self.b["org"]).values()) for k, m in MODULES.items()} | {"team": list(User.objects.filter(org=self.b["org"]).values("pk", "is_active", "role", "password"))}
+        before = saved()
+        self.assertContains(self.go(self.b["admin"], "/m/contacts/"), "BRAVOWORD")  # the word does show where it should
+        ids = {"unit": unit, "resident": theirs["residents"].pk, "amenity": theirs["amenities"].pk, "type": theirs["visitor-types"].pk}
+        for role in ("admin", "resident"):
+            who = self.a[role]
+            for path in ["/", "/home/", "/links/", "/route/", "/cash/", "/gate/", "/inbox/", "/team/", "/activity/", "/reports/", "/delinquencies/", "/delinquencies/?export=1",
+                         *(f"/m/{k}/{end}" for k in MODULES for end in ("", "?export=1", "new/"))]:
+                self.assertNotIn(b"BRAVOWORD", self.go(who, path).content, (role, path))
+            for k, o in theirs.items():
+                for path in (f"/m/{k}/{o.pk}/", f"/m/{k}/{o.pk}/edit/", f"/m/{k}/{o.pk}/file/contract/"):
+                    self.assertEqual(self.go(who, path).status_code, 404, (role, path))
+                for end in ("edit", "delete", "cancel"):
+                    self.go(who, f"/m/{k}/{o.pk}/{end}/", {"status": "cancelled"})
+                self.go(who, f"/m/{k}/new/", {**ids, "org": self.b["org"].pk, "visitor": "v", "date": TODAY, "due_date": TODAY, "start": "11:00", "end": "12:00", "plate": "Z1", "kind": "other",
+                                              "make": "x", "amount": "5", "method": "cash", "status": "pending", "subject": "s", "category": "other", "details": "d", "description": "q", "rule": "r", "fine": "0"})
+            for path, data in ((f"/statement/{unit}/", None), (f"/receipt/{theirs['payments'].pk}/", None), (f"/collect/{unit}/", {"what": "pay", "amount": "5", "method": "cash"}),
+                               (f"/gate/{theirs['passes'].code}/", {"move": "in"}), (f"/team/{self.b['officer'].pk}/", {"what": "active"}), (f"/polls/{theirs['polls'].pk}/vote/", {"unit": unit, "choice": "x"}),
+                               (f"/residents/{theirs['residents'].pk}/invite/", {}), ("/cash/", {"member": self.b["admin"].pk, "amount": "77"})):
+                self.assertEqual(self.go(who, path, data).status_code, 404, (role, path))
+        self.assertEqual(saved(), before)
+        for m in MODULES.values():
+            for f in m.model._meta.fields:
+                if isinstance(f, ForeignKey) and f.name != "org":
+                    for o in m.model.objects.exclude(**{f.name: None}):
+                        self.assertEqual(getattr(o, f.name).org_id, o.org_id, (m.key, f.name))
+
+    def test_an_edit_never_silently_replaces_someone_elses(self):
+        p = Payment.objects.create(org=self.a["org"], unit=self.a["unit"], amount=500)
+        def opened(who):
+            self.client.force_login(who)
+            return self.client.get(f"/m/payments/{p.pk}/", headers={"host": "alpha.localhost", "X-Purok": "1"}).json()["props"]["edit"]["form"]["version"]
+        path, mine, other = f"/m/payments/{p.pk}/edit/", opened(self.a["admin"]), opened(self.a["officer"])
+        self.assertEqual(self.go(self.a["admin"], path, {"status": "rejected", "notes": "fake receipt", "version": mine}).status_code, 302)
+        res = self.go(self.a["officer"], path, {"status": "verified", "notes": "", "version": other})
+        self.assertContains(res, "Someone else changed this")
+        self.assertContains(res, "Rejected")
+        p.refresh_from_db()
+        self.assertEqual((p.status, p.notes), ("rejected", "fake receipt"))
+        # Seen and sent again on purpose, it goes through.
+        self.assertEqual(self.go(self.a["officer"], path, {"status": "verified", "notes": "", "version": opened(self.a["officer"])}).status_code, 302)
+        p.refresh_from_db()
+        self.assertEqual(p.status, "verified")
+
+    def test_settings_edit_is_protected_too(self):
+        data = {"name": "Alpha", "default_dues": "700", "dues_per_sqm": "0", "due_day": "15", "grace_days": "0", "penalty_rate": "2"}
+        self.assertContains(self.go(self.a["admin"], "/settings/", {**data, "version": "older"}), "Someone else changed this")
+        self.assertEqual(self.go(self.a["admin"], "/settings/", data).status_code, 302)
+
+    def test_permission_and_platform_edits_are_protected_too(self):
+        who = self.a["cashier"]
+        self.client.force_login(self.a["admin"])
+        seen = self.client.get(f"/team/{who.pk}/", headers={"host": "alpha.localhost", "X-Purok": "1"}).json()["props"]["version"]
+        change = {"what": "access", "role": "cashier", "version": seen}
+        self.go(self.a["admin"], f"/team/{who.pk}/", change)  # removes "collect", because its box isn't ticked
+        self.go(self.a["admin"], f"/team/{who.pk}/", {**change, "access-collect": "on"})
+        who.refresh_from_db()
+        self.assertEqual(who.access, {"collect": False})
+        self.client.force_login(User.objects.create(username="owner", is_superuser=True))
+        org = self.a["org"]
+        data = {"name": "Old name", "slug": "alpha", "status": "active", "trial_ends": TODAY}
+        res = self.client.post(f"/platform/orgs/{org.pk}/", {**data, "version": "older"}, headers={"host": "localhost"})
+        self.assertContains(res, "Someone else changed this")
+        org.refresh_from_db()
+        self.assertEqual((org.name, org.status), ("Alpha", "trial"))
+
+    def test_receipts_count_per_association(self):
+        new = lambda o, **kw: Payment.objects.create(org=o["org"], unit=o["unit"], amount=1, **kw).receipt_no
+        self.assertEqual([new(self.a, source="office"), new(self.b, source="field"), new(self.b, source="office"), new(self.a), new(self.a, source="office")], [1, 1, 2, None, 2])
+        p = Payment.objects.filter(org=self.b["org"], receipt_no=2).get()
+        self.assertContains(self.go(self.b["admin"], f"/receipt/{p.pk}/"), "Receipt 000002")
+
+    def test_reminders_go_out_once_a_day(self):
+        Charge.objects.create(org=self.a["org"], unit=self.a["unit"], amount=5, due_date=TODAY - timedelta(days=9), description="x")
+        for role in ("admin", "officer"):
+            self.go(self.a[role], "/delinquencies/", {})
+        self.assertEqual(Notification.objects.filter(title__startswith="Reminder").count(), 1)
+
+    def test_big_mailing_does_not_hold_up_other_associations(self):
+        for o, n in ((self.a, 205), (self.b, 1)):
+            Notification.objects.bulk_create(Notification(org=o["org"], title="Hi", email="x@example.com", email_state="queued") for _ in range(n))
+        deliver()
+        self.assertEqual(len(mail.outbox), 200)
+        self.assertEqual(Notification.objects.get(org=self.b["org"]).email_state, "sent")
+
+    def test_neighbours_on_one_connection_can_all_reset(self):
+        for i in range(8):
+            User.objects.create(org=self.a["org"], email=f"h{i}@example.com")
+            self.go(None, "/forgot/", {"email": f"h{i}@example.com"}, org=self.a["org"])
+        self.assertEqual(len(mail.outbox), 8)
+        for _ in range(5):
+            res = self.go(None, "/forgot/", {"email": "h0@example.com"}, org=self.a["org"])
+        self.assertContains(res, "Too many tries")
+        self.assertEqual(len(mail.outbox), 12)
+
+    def test_no_mail_server_means_no_claim_that_mail_was_sent(self):
+        with self.settings(EMAIL_ON=False):
+            self.assertContains(self.go(None, "/forgot/", {"email": "resident@example.com"}, org=self.a["org"]), "send email yet")
+            self.assertContains(self.go(self.a["admin"], "/team/new/", {"name": "J", "email": "j@example.com", "role": "cashier"}), "Set a password")
+            p = Resident.objects.create(org=self.a["org"], unit=self.a["other"], name="Ben", email="ben@example.com")
+            self.go(self.a["admin"], f"/residents/{p.pk}/invite/", {})
+            self.assertContains(self.go(self.a["admin"], f"/residents/{p.pk}/invite/", {}) and self.client.get("/", headers={"host": "alpha.localhost"}), "nothing was sent")
+            billing.generate_dues(self.a["org"], TODAY)
+        p.refresh_from_db()
+        self.assertTrue(p.user)  # the platform owner can still make them a link
+        self.assertFalse(Notification.objects.exclude(email_state="").exists())
+        self.assertEqual(mail.outbox, [])
+
+    def test_administrators_hear_before_the_trial_ends(self):
+        Org.objects.filter(pk=self.a["org"].pk).update(trial_ends=TODAY + timedelta(days=7))
+        warn_trials()
+        warn_trials()
+        n = Notification.objects.get()
+        self.assertEqual((n.user, n.email_state), (self.a["admin"], "queued"))
+
+    def test_missed_months_can_be_billed(self):
+        org, this = self.a["org"], TODAY.replace(day=1)
+        back = lambda n: this if not n else (back(n - 1) - timedelta(days=1)).replace(day=1)
+        self.assertEqual(billing.missed_months(org), [])  # never billed, so nothing was missed
+        Unit.objects.filter(org=org).update(created_at=timezone.now() - timedelta(days=200))
+        billing.generate_dues(org, back(3))
+        Unit.objects.create(org=org, block="9", lot="9")  # joined later, so owes nothing for those months
+        self.assertEqual(billing.missed_months(org), [back(2), back(1)])
+        self.go(self.a["admin"], "/billing/run/", {"what": "missed"})
+        late = Charge.objects.filter(org=org, period__in=[back(2), back(1)])
+        self.assertEqual((late.count(), billing.missed_months(org)), (4, []))
+        self.assertTrue(all(c.due_date >= TODAY for c in late))
+
+
+@skipUnlessDBFeature("has_select_for_update")
+class AtTheSameTime(TransactionTestCase):
+    """Needs Postgres, as on the server: POSTGRES_HOST=... uv run manage.py test"""
+
+    def setUp(self):
+        self.org = Org.objects.create(name="A", slug="alpha", default_dues=5)
+        self.unit = Unit.objects.create(org=self.org, block="1", lot="1")
+
+    def together(self, *jobs):
+        def run(job):
+            try:
+                job()
+            finally:
+                connection.close()
+        threads = [threading.Thread(target=run, args=(j,)) for j in jobs]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+
+    def pay(self):
+        Payment.objects.create(org=self.org, unit=self.unit, amount=1, source="office")
+
+    def test_payments_do_not_wait_for_billing(self):
+        real, waited = billing._add_charges, []
+        def slow(org, new):
+            time.sleep(1)
+            return real(org, new)
+        def cashier():
+            time.sleep(0.3)
+            start = time.monotonic()
+            self.pay()
+            waited.append(time.monotonic() - start)
+        with patch.object(billing, "_add_charges", slow):
+            self.together(cashier, lambda: billing.generate_dues(self.org, TODAY), lambda: billing.generate_dues(self.org, TODAY))
+        self.assertLess(waited[0], 0.4)
+        self.assertEqual(Charge.objects.count(), 1)
+
+    def test_cashiers_never_share_a_receipt_number(self):
+        self.together(*[self.pay] * 8)
+        self.assertEqual(sorted(Payment.objects.values_list("receipt_no", flat=True)), list(range(1, 9)))

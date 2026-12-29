@@ -121,7 +121,7 @@ const ROLE_TEXT = {
 };
 const LEVELS = [["none", "No access"], ["read", "Can view"], ["create", "Can view and add"], ["manage", "Can view, add and edit"]];
 
-export function Member({ title, email, role: saved, you, active, access, roles, defaults, modules, abilities }) {
+export function Member({ title, email, role: saved, you, active, access, version, roles, defaults, modules, abilities }) {
   const [role, setRole] = useState(saved), [map, setMap] = useState(access);
   const pick = (r) => { setRole(r); setMap(r === saved ? access : defaults[r]); };
   useEffect(() => { setRole(saved); setMap(access); }, [saved, access]);
@@ -129,7 +129,7 @@ export function Member({ title, email, role: saved, you, active, access, roles, 
   const groups = [...new Set(modules.map((m) => m[2]))];
   return <><Head title={title} sub={email} />
     {you ? <p className="note">This is you. Another administrator has to change your access.</p> : <>
-      <Form form={none} submit="Save permissions" extra={{ what: "access" }}>
+      <Form form={none} submit="Save permissions" extra={{ what: "access", version }}>
         <fieldset className="roles"><legend>Role</legend>{roles.map(([v, l]) => <label key={v}><input type="radio" name="role" value={v} checked={role === v} onChange={() => pick(v)} /><span><strong>{l}</strong>{ROLE_TEXT[v]}</span></label>)}</fieldset>
         {limited && <div className="fade"><h2>What they can do</h2><p className="soft">Set by the role. Change anything for this person only.</p>
           {abilities.map(([k, l, text]) => <label key={k} className="toggle"><input type="checkbox" name={`access-${k}`} checked={!!map[k]} onChange={(e) => setMap({ ...map, [k]: e.target.checked })} /><span><strong>{l}</strong>{text}</span></label>)}
