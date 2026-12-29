@@ -115,12 +115,12 @@ def receipt(request, pk):
     if not (MODULES["payments"].can(user, "read") and user.role != "resident" or p.created_by_id == user.pk or user.units().filter(pk=p.unit_id).exists()):
         raise Http404
     return page(request, "Receipt", {
-        "org": [request.org.name, request.org.address, request.org.contact_phone], "number": f"{p.pk:06}", "amount": peso(p.amount), "status": badge(p.get_status_display(), p.status),
+        "org": [request.org.name, request.org.address, request.org.contact_phone], "number": f"{p.receipt_no:06}", "amount": peso(p.amount), "status": badge(p.get_status_display(), p.status),
         "facts": [[a, b] for a, b in (("Date", moment(p.created_at)), ("Unit", str(p.unit)), ("Received from", str(payer(p.unit) or "")), ("Paid through", p.get_method_display()),
                                       ("Reference", p.reference), ("Official receipt no.", p.or_number), ("Received by", str(p.created_by or "")), 
                                       ("Balance now", peso(billing.balances(user.org, [p.unit_id])[p.unit_id]))) if b],
         "note": "This acknowledges your payment. It is not a BIR official receipt." if p.status != "pending" else "The treasurer still has to confirm this payment. Your balance changes after that.",
-    }, title=f"Receipt {p.pk:06}")
+    }, title=f"Receipt {p.receipt_no:06}")
 
 
 @member("cash")

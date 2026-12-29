@@ -6,6 +6,7 @@ from functools import wraps
 from pathlib import Path
 
 import segno
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.password_validation import validate_password
@@ -22,11 +23,11 @@ from django.views.decorators.http import require_POST
 from . import billing
 from .accounts import invite, send_access_link
 from .forms import ImportForm, SettingsForm, TeamForm, module_form
-from .models import (Amenity, Announcement, Bond, Booking, Charge, Complaint, Event, Expense, GatePass, Incident, Notification, Payment, Poll,
+from .models import (Amenity, Announcement, Bond, Booking, Charge, Complaint, Event, Expense, GatePass, Incident, Notification, Org, Payment, Poll,
                      Resident, Unit, User, Vehicle, Vote)
 from .modules import ABILITIES, LEVELS, MODULES, ROLE_ACCESS, access, allowed, sees_money
 from .notify import audit, notify
-from .pages import act, badge, cell, day, form_json, form_page, is_prefetch, moment, once, page, peso, table_cell
+from .pages import act, badge, cell, day, fingerprint, form_json, form_page, is_prefetch, moment, once, page, peso, stale, table_cell
 
 
 def member(*abilities):
@@ -101,6 +102,9 @@ def record_list(request, key):
     if user.role != "resident" and paged.paginator.count:
         actions.append(act("Download CSV", "?export=1", download=True, query=True))
     if key == "charges" and allowed(user, "billing"):
+        if missed := billing.missed_months(user.org):
+            names = ", ".join(f"{m:%B %Y}" for m in missed)
+            actions.append(act("Bill missed months", "/billing/run/", post={"what": "missed"}, confirm=f"No dues were billed for {names}. Bill them now? They'll be due today or later, so nobody is overdue at once."))
         actions += [act("Add penalties", "/billing/run/", post={"what": "penalties"}, confirm="Add this month's penalties to every unit with overdue dues?"),
                     act("Bill this month's dues", "/billing/run/", post={"what": "dues"}, confirm="Bill this month's dues to every unit that doesn't have them yet?")]
     if creates:
@@ -189,18 +193,20 @@ def linked(key, r):
 def record_form(request, key, pk=None):
     user = request.user
     mod, rows = load(request, key, "manage" if pk else "create")
-    obj = get_object_or_404(rows, pk=pk) if pk else mod.model(org=user.org, created_by=user)
     if pk and not mod.form_fields(user, False):
         raise Http404
-    before = getattr(obj, "status", None)
     initial = {} if pk else {**(mod.initial if mod.can(user, "manage") else {}), **{k: v for k, v in request.GET.items() if k in ("unit", "amenity", "resident")}}
     Form = module_form(mod, user, not pk)
     with transaction.atomic():
+        if pk and request.method == "POST":
+            rows = rows.select_for_update(of=("self",), no_key=True)  # so stale() compares with what is really saved
+        obj = get_object_or_404(rows, pk=pk) if pk else mod.model(org=user.org, created_by=user)
+        before = getattr(obj, "status", None)
         if key == "bookings" and request.method == "POST":
             # Hold the amenity while checking for clashes, so two people can't book the same slot.
             list(Amenity.objects.select_for_update().filter(org=user.org).values_list("pk"))
         form = Form(request.POST or None, request.FILES or None, instance=obj, initial=initial)
-        if request.method == "POST" and form.is_valid():
+        if request.method == "POST" and not stale(request, form) and form.is_valid():
             if key == "residents" and obj.user and obj.email.lower() != obj.user.email:
                 obj.user = None  # a new address is a new person until they accept their own invitation
 
@@ -316,6 +322,8 @@ def dashboard(request):
         ("payments", "pending", "Payments to check"), ("complaints", "open", "Open complaints"), ("vehicles", "pending", "Vehicles to approve"),
         ("bookings", "pending", "Bookings to approve"), ("incidents", "open", "Open incidents"), ("bonds", "inspection", "Construction projects to inspect"),
     ) if MODULES[k].can(user, "read")]
+    if allowed(user, "billing") and MODULES["charges"].can(user, "read"):
+        waiting.append((len(billing.missed_months(org)), "Past months with no dues billed", "/m/charges/"))
     if allowed(user, "cash"):
         waiting.append((len(billing.cash_on_hand(org)), "Staff holding cash to turn over", "/cash/"))
     if allowed(user, "activity"):
@@ -405,6 +413,10 @@ def run_billing(request):
     if request.POST.get("what") == "penalties":
         n = billing.apply_penalties(request.org)
         text = f"{n} penalties added." if n else "No new penalties to add."
+    elif request.POST.get("what") == "missed":
+        months = billing.missed_months(request.org)
+        n = sum(billing.generate_dues(request.org, m, missed=True) for m in months)
+        text = f"{n} charges added for {', '.join(f'{m:%B %Y}' for m in months)}." if n else "No missed months to bill."
     else:
         n = billing.generate_dues(request.org, timezone.localdate())
         text = f"{n} units billed for this month." if n else "Nothing to bill. Every unit already has this month's dues, or no dues are set."
@@ -421,11 +433,16 @@ def delinquencies(request):
         return csv_response("overdue-accounts", ["Unit", "Owner", "Mobile", "Not yet due", "1-30 days", "31-60 days", "61-90 days", "Over 90 days", "Overdue"],
                             [[str(r["unit"]), str(r["contact"] or ""), r["contact"].phone if r["contact"] else "", *[r[k] for k in keys], r["overdue"]] for r in rows])
     if request.method == "POST":
-        for r in rows:
-            notify(request.org, r["unit"].residents.exclude(kind="household"), f"Reminder: ₱{r['overdue']:,.2f} is overdue",
-                   f"This is for {r['unit']}. Open your statement to see the details and send a payment.", f"/statement/{r['unit'].pk}/", sms=True)
-        audit(request, f"Sent payment reminders to {len(rows)} units")
-        messages.success(request, f"Reminders queued for {len(rows)} units.")
+        with transaction.atomic():
+            Org.objects.select_for_update(no_key=True).get(pk=request.org.pk)  # two officers may press this at once
+            sent = set(Notification.objects.filter(org=request.org, title__startswith="Reminder: ", created_at__date=timezone.localdate()).values_list("path", flat=True))
+            rows = [r for r in rows if f"/statement/{r['unit'].pk}/" not in sent]
+            for r in rows:
+                notify(request.org, r["unit"].residents.exclude(kind="household"), f"Reminder: ₱{r['overdue']:,.2f} is overdue",
+                       f"This is for {r['unit']}. Open your statement to see the details and send a payment.", f"/statement/{r['unit'].pk}/", sms=True)
+            if rows:
+                audit(request, f"Sent payment reminders to {len(rows)} units")
+        messages.success(request, f"Reminders queued for {len(rows)} units." if rows else "Everyone overdue was already reminded today.")
         return redirect("delinquencies")
     shown = ["d30", "d60", "d90", "over", "overdue"]
     return page(request, "Table", {
@@ -504,6 +521,9 @@ def inbox(request):
                 title="Messages")
 
 
+NO_EMAIL = f"This site can't send email yet, so nothing was sent. Ask {settings.CONTACT_EMAIL} for a sign-in link to give them."
+
+
 @member()
 @require_POST
 def invite_resident(request, pk):
@@ -511,9 +531,14 @@ def invite_resident(request, pk):
     r = get_object_or_404(Resident, org=request.org, pk=pk, is_current=True)
     if r.kind == "household":
         messages.error(request, "Portal accounts are for owners and tenants.")
+    elif r.user and not settings.EMAIL_ON:
+        messages.error(request, NO_EMAIL)
     elif r.user:
-        send_access_link(r.user, "Here is a new link to your homeowner portal.")
-        messages.success(request, f"Sent a new link to {r.user.email}.")
+        try:
+            send_access_link(r.user, "Here is a new link to your homeowner portal.")
+            messages.success(request, f"Sent a new link to {r.user.email}.")
+        except OSError:
+            messages.error(request, "The email couldn't be sent. Try again later.")
     elif not r.email:
         messages.error(request, "Add an email address for this person first.")
     else:
@@ -522,7 +547,10 @@ def invite_resident(request, pk):
                 r.user, created = invite(request.org, r.name, r.email, "resident")
                 r.save(update_fields=["user"])
                 audit(request, f"Invited {r.name} to the portal")
-            messages.success(request, f"Invitation sent to {r.email}." if created else f"Linked to the existing account for {r.email}.")
+            if created and not settings.EMAIL_ON:
+                messages.error(request, f"Account created for {r.email}. {NO_EMAIL}")
+            else:
+                messages.success(request, f"Invitation sent to {r.email}." if created else f"Linked to the existing account for {r.email}.")
         except OSError:
             messages.error(request, "The invitation email couldn't be sent. Try again later.")
     return redirect("detail", "residents", pk)
@@ -550,6 +578,8 @@ def team_new(request):
         existing = User.objects.filter(username=User.username_for(request.org, d["email"])).first()
         if existing and existing.role != "resident":
             form.add_error("email", f"{existing} is already on the staff list. Open their name to change their role.")
+        elif not existing and not d["password"] and not settings.EMAIL_ON:
+            form.add_error("password", "This site can't send email yet. Set a password and tell them in person.")
         else:
             try:
                 with transaction.atomic():
@@ -569,8 +599,11 @@ def team_new(request):
 
 
 @admin_only
+@transaction.atomic
 def team_member(request, pk):
-    who = get_object_or_404(team_rows(request.org), pk=pk)
+    rows = team_rows(request.org)
+    who = get_object_or_404(rows.select_for_update(no_key=True) if request.method == "POST" else rows, pk=pk)
+    version = fingerprint([who.role, sorted(who.access.items())])
     if request.method == "POST":
         if who == request.user:
             raise Http404  # so there is always at least one administrator
@@ -589,6 +622,8 @@ def team_member(request, pk):
                 messages.success(request, f"New password set for {who}. Tell them in person.")
             except ValidationError as e:
                 messages.error(request, " ".join(e.messages))
+        elif what == "access" and request.POST.get("version", version) != version:
+            messages.error(request, f"Someone else changed what {who} can do while you had this open. This is what's saved now. Make your change again if it's still needed.")
         elif what == "access" and request.POST.get("role") in ROLE_ACCESS:
             who.role, base = request.POST["role"], ROLE_ACCESS[request.POST["role"]]
             chosen = {}
@@ -608,7 +643,7 @@ def team_member(request, pk):
                 return redirect("team")
         return redirect("team_member", pk)
     return page(request, "Member", {
-        "title": str(who), "email": who.email, "role": who.role, "you": who == request.user, "active": who.is_active, "access": access(who),
+        "title": str(who), "email": who.email, "role": who.role, "you": who == request.user, "active": who.is_active, "access": access(who), "version": version,
         "roles": [[v, label] for v, label in User.Role.choices], "defaults": ROLE_ACCESS,
         "modules": [[k, m.title, m.group] for k, m in MODULES.items()], "abilities": [[k, label, text] for k, (label, text) in ABILITIES.items()],
     }, title=str(who))
@@ -616,12 +651,14 @@ def team_member(request, pk):
 
 @admin_only
 def org_settings(request):
-    form = SettingsForm(request.POST or None, instance=request.org)
-    if request.method == "POST" and form.is_valid():
-        form.save()
-        audit(request, f"Changed association settings ({', '.join(form.changed_data)})")
-        messages.success(request, "Settings saved.")
-        return redirect("settings")
+    with transaction.atomic():
+        rows = Org.objects.select_for_update(no_key=True) if request.method == "POST" else Org.objects
+        form = SettingsForm(request.POST or None, instance=rows.get(pk=request.org.pk))
+        if request.method == "POST" and not stale(request, form) and form.is_valid():
+            form.save()
+            audit(request, f"Changed association settings ({', '.join(form.changed_data)})")
+            messages.success(request, "Settings saved.")
+            return redirect("settings")
     return form_page(request, form, "Association settings", submit="Save settings", sub=f"Your address is {request.org.host}")
 
 

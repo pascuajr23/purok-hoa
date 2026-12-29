@@ -1,5 +1,6 @@
 """The platform owner's own site: associations, demo requests and accounts."""
 
+from datetime import timedelta
 from functools import wraps
 from urllib.parse import urlencode
 
@@ -18,7 +19,7 @@ from django.views.decorators.http import require_POST
 from .accounts import access_link, invite, send_access_link, throttled
 from .forms import NewOrgForm, PlatformLoginForm, PlatformOrgForm
 from .models import AuditLog, DemoRequest, Org, User, VisitorType
-from .pages import act, badge, cell, day, form_json, form_page, moment, page
+from .pages import act, badge, cell, day, form_json, form_page, moment, page, stale
 
 
 def owner(view):
@@ -62,9 +63,12 @@ def log(request, org, action):
 def orgs(request):
     q = request.GET.get("q", "").strip()
     rows = Org.objects.filter(Q(name__icontains=q) | Q(slug__icontains=q)).annotate(units=Count("unit", distinct=True), people=Count("users", distinct=True)).order_by("name")
-    waiting = DemoRequest.objects.filter(done=False).count()
+    waiting, now = DemoRequest.objects.filter(done=False).count(), timezone.localdate()
+    ending = Org.objects.filter(status="trial", trial_ends__range=(now, now + timedelta(days=7))).count()
+    notes = [f"{waiting} demo request{'s' if waiting != 1 else ''} waiting for a reply"] if waiting else []
+    notes += [f"{ending} free trial{'s' if ending != 1 else ''} ending within 7 days"] if ending else []
     return page(request, "List", {
-        "title": "Associations", "path": "/platform/", "q": q, "search": True, "sub": f"{waiting} demo request{'s' if waiting != 1 else ''} waiting for a reply" if waiting else "",
+        "title": "Associations", "path": "/platform/", "q": q, "search": True, "sub": ", ".join(notes),
         "columns": [{"label": x, "num": n} for x, n in (("Association", False), ("Address", False), ("Status", False), ("Trial ends", False), ("Units", True), ("Accounts", True))],
         "rows": [[f"/platform/orgs/{o.pk}/", [o.name, o.host, badge(o.get_status_display(), o.status), day(o.trial_ends) if o.status == "trial" else "", str(o.units), str(o.people)]] for o in rows],
         "actions": [act("Add association", "/platform/orgs/new/", "primary", panel=True)], "empty": "Nothing matches." if q else "Add your first association.",
@@ -81,7 +85,7 @@ def org_new(request):
             VisitorType.seed(org)
         try:
             invite(org, d["admin_name"], d["admin_email"], "admin")
-            messages.success(request, f"{org.url} is ready. " + (f"We emailed {d['admin_email']} a link to set their password." if settings.EMAIL_HOST else "Email isn't set up, so create a sign-in link below and send it yourself."))
+            messages.success(request, f"{org.url} is ready. " + (f"We emailed {d['admin_email']} a link to set their password." if settings.EMAIL_ON else "Email isn't set up, so create a sign-in link below and send it yourself."))
         except OSError:
             messages.error(request, f"{org} was created, but the email to {d['admin_email']} failed. Create a sign-in link below instead.")
         return redirect("platform_org", org.pk)
@@ -91,12 +95,15 @@ def org_new(request):
 @owner
 def org_detail(request, pk):
     org = get_object_or_404(Org, pk=pk)
-    form = PlatformOrgForm(request.POST or None, instance=org)
-    if request.method == "POST" and form.is_valid():
-        form.save()
-        log(request, org, f"Platform owner changed: {', '.join(form.changed_data)}")
-        messages.success(request, "Association saved.")
-        return redirect("platform_org", pk)
+    with transaction.atomic():
+        if request.method == "POST":
+            org = Org.objects.select_for_update(no_key=True).get(pk=pk)
+        form = PlatformOrgForm(request.POST or None, instance=org)
+        if request.method == "POST" and not stale(request, form) and form.is_valid():
+            form.save()
+            log(request, org, f"Platform owner changed: {', '.join(form.changed_data)}")
+            messages.success(request, "Association saved.")
+            return redirect("platform_org", pk)
     if form.errors:
         return form_page(request, form, f"Edit {Org.objects.get(pk=pk)}", submit="Save changes", back=f"/platform/orgs/{pk}/")
     facts = [{"label": "Address", "value": org.host, "href": org.url, "file": True}, {"label": "Status", "value": badge(org.get_status_display(), org.status)},
@@ -180,7 +187,7 @@ def account(request, pk):
     actions = []
     if u.org and u.is_active:
         actions.append(act("Create sign-in link", "", post={"what": "link"}))
-        if settings.EMAIL_HOST:
+        if settings.EMAIL_ON:
             actions.append(act("Email a sign-in link", "", post={"what": "email"}))
     if u != request.user:
         actions.append(act("Remove access" if u.is_active else "Restore access", "", "danger" if u.is_active else "quiet", post={"what": "active"},
