@@ -8,13 +8,14 @@ from django.db import close_old_connections
 from django.utils import timezone
 
 from core.billing import apply_penalties, generate_dues
-from core.models import Notification, Org, User
-from core.notify import deliver
+from core.models import Notification, Org, Throttle, User
+from core.notify import deliver, working
 
 log = logging.getLogger(__name__)
 
 
 def bill_all():
+    failed = False
     for org in Org.objects.filter(auto_billing=True):
         if org.is_open:
             try:
@@ -22,6 +23,9 @@ def bill_all():
                 apply_penalties(org)
             except Exception:  # one association's bad data must not stop the others
                 log.exception("Billing failed for %s", org.slug)
+                failed = True
+    if not failed:
+        working("billing")
 
 
 def warn_trials():
@@ -47,9 +51,11 @@ class Command(BaseCommand):
             close_old_connections()
             try:
                 if tick % 60 == 0:
+                    Throttle.objects.filter(reset_at__lte=timezone.now()).delete()
                     warn_trials()
                     bill_all()  # safe to repeat: a month can only be billed once
                 deliver()
+                working("worker")
             except Exception:
                 log.exception("Worker pass failed")
             if once:

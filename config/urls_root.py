@@ -9,6 +9,7 @@ urlpatterns = [
     path("demo/thanks/", accounts.demo_done, name="demo_done"),
     path("find/", accounts.find_org, name="find"),
     path("tls-check", accounts.tls_check),
+    path("health", accounts.health),
     path("platform/", platform.orgs, name="platform"),
     path("platform/login/", platform.sign_in),
     path("platform/logout/", platform.sign_out),

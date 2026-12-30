@@ -9,15 +9,16 @@ from unittest.mock import patch
 from django.core import mail
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
 from django.db import connection
 from django.db.models import ForeignKey
 from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
 from django.utils import timezone
 
 from . import billing, models
-from .management.commands.worker import warn_trials
+from .management.commands.worker import bill_all, warn_trials
 from .modules import MODULES
-from .models import Amenity, AuditLog, Remittance, Visit, VisitorType, Booking, Charge, Complaint, DemoRequest, Document, GatePass, Notification, Org, Payment, Poll, Resident, Unit, User, Vehicle, Violation, Vote
+from .models import Amenity, AuditLog, Remittance, Visit, VisitorType, Booking, Charge, Complaint, DemoRequest, Document, GatePass, JobStatus, Notification, Org, Payment, Poll, Resident, Unit, User, Vehicle, Violation, Vote
 from .notify import deliver
 from .views import import_rows
 
@@ -688,6 +689,44 @@ class ManyAssociations(Base):
         warn_trials()
         n = Notification.objects.get()
         self.assertEqual((n.user, n.email_state), (self.a["admin"], "queued"))
+
+    @patch("core.management.commands.worker.close_old_connections", lambda: None)  # it would close the connection the tests share
+    def test_health_says_which_job_stopped(self):
+        def health():
+            res = self.client.get("/health", headers={"host": "localhost"})
+            return res.status_code, res.content.decode()
+
+        def ago(name, **age):
+            JobStatus.objects.update_or_create(name=name, defaults={"at": timezone.now() - timedelta(**age)})
+
+        self.assertEqual(health(), (503, "Not working: worker, billing, messages"))
+        call_command("worker", once=True)
+        self.assertEqual(health(), (200, "OK"))
+        ago("worker", minutes=11)
+        self.assertEqual(health(), (503, "Not working: worker"))
+        with patch("core.management.commands.worker.deliver", side_effect=OSError), self.assertLogs("core.management.commands.worker", "ERROR"):
+            call_command("worker", once=True)
+        self.assertEqual(health(), (503, "Not working: worker"))
+        call_command("worker", once=True)
+        # One association's failure is enough, and stays reported until a run succeeds for all.
+        Org.objects.update(auto_billing=True)
+        ago("billing", hours=4)
+        with patch("core.management.commands.worker.generate_dues", side_effect=[ValueError, 0]), self.assertLogs("core.management.commands.worker", "ERROR"):
+            bill_all()
+        self.assertEqual(health(), (503, "Not working: billing"))
+        bill_all()
+        self.assertEqual(health(), (200, "OK"))
+        # If every message in a batch of 2+ fails, /health flags messages after 30 minutes even during retry backoff.
+        ago("messages", minutes=31)
+        for i in range(2):
+            Notification.objects.create(org=self.a["org"], title=f"Notice {i}", email=f"u{i}@example.com", email_state="queued")
+        with patch("core.notify.send_mail", side_effect=OSError), self.assertLogs("core.notify", "ERROR"):
+            deliver()
+        deliver()  # next minute's tick while failed messages are waiting to retry must not clear the alert
+        self.assertEqual(health(), (503, "Not working: messages"))
+        Notification.objects.update(retry_at=timezone.now())
+        deliver()
+        self.assertEqual(health(), (200, "OK"))
 
     def test_missed_months_can_be_billed(self):
         org, this = self.a["org"], TODAY.replace(day=1)

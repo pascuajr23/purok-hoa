@@ -10,7 +10,7 @@ from django.db.models import F, Q, Window
 from django.db.models.functions import RowNumber
 from django.utils import timezone
 
-from .models import AuditLog, Notification
+from .models import AuditLog, JobStatus, Notification
 
 RETRY_MINUTES = [5, 30, 120, 480, 1440]  # then give up, after about a day and a half
 log_ = logging.getLogger(__name__)
@@ -45,10 +45,16 @@ def send_sms(phone, text):
         raise RuntimeError("SMS gateway refused the message")
 
 
+def working(name):
+    """Notes that a background job is doing fine. accounts.health reports it when these stop."""
+    JobStatus.objects.update_or_create(name=name, defaults={"at": timezone.now()})
+
+
 def deliver():
     """Send queued email and SMS. shortcut: one worker only, add row locking before running two."""
     waiting = Notification.objects.filter(Q(email_state="queued") | Q(sms_state="queued"), retry_at__lte=timezone.now()).select_related("org")
     # Associations take turns, so one that writes to a thousand people doesn't hold up the rest.
+    succeeded = 0
     for n in waiting.annotate(turn=Window(RowNumber(), partition_by="org", order_by=F("id").asc())).order_by("turn", "id")[:200]:
         n.attempts += 1
         failed = "failed" if n.attempts > len(RETRY_MINUTES) else "queued"
@@ -58,6 +64,7 @@ def deliver():
             try:
                 send_mail(f"{n.org}: {n.title}".replace("\n", " "), f"{n.title}\n\n{n.body}\n\n{n.org.url}{n.path}", None, [n.email])
                 n.email_state = "sent"
+                succeeded += 1
             except Exception:
                 log_.exception("Email for notification %s failed", n.pk)
                 n.email_state = failed
@@ -65,7 +72,12 @@ def deliver():
             try:
                 send_sms(n.phone, f"{n.org}: {n.title}. {n.body}"[:320])
                 n.sms_state = "sent"
+                succeeded += 1
             except Exception:
                 log_.exception("SMS for notification %s failed", n.pk)
                 n.sms_state = failed
         n.save(update_fields=["attempts", "retry_at", "email_state", "sms_state"])
+        working("worker")  # a long mailing isn't a stopped worker
+    retrying = Notification.objects.filter(Q(email_state="queued") | Q(sms_state="queued"), attempts__gt=0)[:2].count()
+    if succeeded > 0 or retrying < 2:
+        working("messages")

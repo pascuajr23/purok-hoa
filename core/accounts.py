@@ -1,22 +1,24 @@
 """Sign-in and access links."""
 
 import logging
+from datetime import timedelta
 
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import authenticate, get_user_model, login
 from django.contrib.auth.tokens import default_token_generator
 from django.contrib.auth.views import PasswordResetConfirmView
-from django.core.cache import cache
 from django.core.mail import send_mail
+from django.db import transaction
 from django.http import Http404, HttpResponse
 from django.shortcuts import redirect
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.encoding import force_bytes
 from django.utils.http import url_has_allowed_host_and_scheme, urlsafe_base64_encode
 
 from .forms import DemoForm, EmailForm, LoginForm
-from .models import Org
+from .models import JobStatus, Org, Throttle
 from .pages import form_json, message_page, page
 
 User = get_user_model()
@@ -26,10 +28,17 @@ log = logging.getLogger(__name__)
 def throttled(name, request, limit, who=""):
     """Counts attempts per IP (and per account) for 15 minutes. Caddy appends the real address last."""
     ip = request.META.get("HTTP_X_FORWARDED_FOR", request.META["REMOTE_ADDR"]).split(",")[-1].strip()
-    key = f"throttle:{name}:{ip}:{User.normalize_username(who)}".replace(" ", "")[:240]
-    count = cache.get(key, 0) + 1
-    cache.set(key, count, 900)
-    return count > limit
+    key = f"{name}:{ip}:{User.normalize_username(who)}".replace(" ", "")[:240]
+    now = timezone.now()
+    with transaction.atomic():
+        row, created = Throttle.objects.select_for_update().get_or_create(key=key, defaults={"count": 1, "reset_at": now + timedelta(seconds=900)})
+        if not created:
+            if row.reset_at <= now:
+                row.count, row.reset_at = 1, now + timedelta(seconds=900)
+            else:
+                row.count += 1
+            row.save(update_fields=["count", "reset_at"])
+        return row.count > limit
 
 
 def access_link(user):
@@ -103,6 +112,15 @@ def tls_check(request):
     ok = host in (settings.ROOT_DOMAIN, f"www.{settings.ROOT_DOMAIN}") or (
         host.endswith(f".{settings.ROOT_DOMAIN}") and Org.objects.filter(slug=host.removesuffix(f".{settings.ROOT_DOMAIN}")).exists())
     return HttpResponse(status=200 if ok else 404)
+
+
+def health(request):
+    """For a monitor. Answers 503 and names the job that stopped. The worker runs every minute and billing every hour."""
+    now = timezone.now()
+    limits = (("worker", timedelta(minutes=10)), ("billing", timedelta(hours=3)), ("messages", timedelta(minutes=30)))
+    seen = dict(JobStatus.objects.filter(name__in=[name for name, _ in limits]).values_list("name", "at"))
+    stopped = [name for name, limit in limits if name not in seen or now - seen[name] > limit]
+    return HttpResponse(f"Not working: {', '.join(stopped)}" if stopped else "OK", status=503 if stopped else 200, content_type="text/plain")
 
 
 # --- association site ---

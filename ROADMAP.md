@@ -20,7 +20,7 @@ What is missing is mostly around the product: people can't get in easily, failur
 | 1.2 | **Done.** Run the tests before publishing the image | A push to `main` is tested on Postgres first, and published only if everything passes. | S |
 | 1.3 | Invite all homeowners at once | Invitations are sent one person at a time. That doesn't work for 300 units. Send through the message queue so failures are retried. | M |
 | 1.4 | **Done.** Tell staff when something is waiting | Staff who can handle a new payment, complaint, booking or vehicle get a message, with at most one email a day for each type. | S |
-| 1.5 | Alerts for the site and the worker | Billing and message failures are only written to the log. Alert when the site is down, the worker stops, or a billing run fails. | S |
+| 1.5 | **Done.** Alerts for the site and the worker | `/health` reports when the worker, billing or message delivery stops. A monitor watches it and sends the alert. | S |
 | 1.6 | Privacy notice and terms | The app stores names, phone numbers, contracts, vehicle papers and incident reports, but has no privacy page. Have someone who knows the Data Privacy Act (RA 10173) review the text. | S |
 | 1.7 | Two-step sign-in for the platform owner | That one password can reset any account in every association. | M |
 

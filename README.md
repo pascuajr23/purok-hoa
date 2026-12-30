@@ -30,6 +30,8 @@ If nginx or another program already uses ports 80 and 443, remove the `caddy` se
 
 Back up daily: `docker compose exec -T db pg_dump -U hoa hoa > backup.sql`, plus the `media` volume, which holds uploads.
 
+To hear about failures, point a monitor such as Gatus or Uptime Kuma at `https://yourdomain.com/health`. It answers 200 when all is well. It answers 503 when the worker has stopped for 10 minutes, billing hasn't succeeded for every association in 3 hours, or messages have been failing completely for 30 minutes. Run the monitor on another machine if you can, or it goes down together with the server.
+
 ## Staff and permissions
 
 An administrator adds staff under Staff & permissions. Each role is a starting point, and any person's access can be changed there.
