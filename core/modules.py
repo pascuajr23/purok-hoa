@@ -2,7 +2,9 @@
 
 from dataclasses import dataclass, field
 
+from django.conf import settings
 from django.db.models import Q
+from django.utils import timezone
 
 from . import models as m
 from .notify import notify
@@ -182,6 +184,29 @@ def allowed(user, *abilities):
 
 def sees_money(user):
     return allowed(user, "collect", "route", "reports") or MODULES["charges"].can(user, "read")
+
+
+# The status in which a new record waits for someone on the staff.
+WAITING = {"payments": "pending", "complaints": "open", "bookings": "pending", "vehicles": "pending"}
+
+
+def tell_staff(key, obj):
+    """Messages everyone who can deal with a new record. At most one email per person, type and day, so dues week doesn't fill their inbox."""
+    if key not in WAITING or obj.status != WAITING[key]:
+        return
+    mod = MODULES[key]
+    title = f"New {mod.singular}: {obj}"[:200]
+    # rows() too, because a guard never sees vehicles that are still waiting.
+    staff = [u for u in m.User.objects.filter(org=obj.org, is_active=True).exclude(role="resident").exclude(pk=obj.created_by_id)
+             if mod.can(u, "manage") and mod.rows(u).filter(pk=obj.pk).exists()]
+    emailed = set(m.Notification.objects.filter(user__in=staff, title__startswith=f"New {mod.singular}: ", created_at__date=timezone.localdate())
+                  .exclude(email_state="").values_list("user", flat=True))
+    body, rows = f"For {obj.unit}. It's waiting for someone to check it.", []
+    for u in staff:
+        send = settings.EMAIL_ON and u.pk not in emailed
+        rows.append(m.Notification(org=obj.org, user=u, title=title, path=f"/m/{key}/{obj.pk}/", email=u.email, email_state="queued" if send else "",
+                                   body=body + (f" Any more {mod.title.lower()} today will be under Messages in the portal, not emailed." if send else "")))
+    m.Notification.objects.bulk_create(rows)
 
 
 def nav(user):

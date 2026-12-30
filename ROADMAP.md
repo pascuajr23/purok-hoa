@@ -8,7 +8,7 @@ Size is a rough guide to the code involved: **S** is one or two files, **M** is 
 
 The core product is built: records, dues and penalties, office and house-to-house collection, cash turnover, gate passes, bookings, polls, violations, documents, staff permissions, and the owner's `/platform/` pages. Associations are kept separate and there are tests for it. The live site has one association, and its database and uploads are backed up every night.
 
-What is missing is mostly around the product: people can't get in easily, officers aren't told when something needs them, and there is no record of who has paid for the service.
+What is missing is mostly around the product: people can't get in easily, failures can go unnoticed, and there is no record of who has paid for the service.
 
 ## Stage 1: Ready for real homeowners
 
@@ -17,9 +17,9 @@ What is missing is mostly around the product: people can't get in easily, office
 | # | Item | Why | Size |
 |---|---|---|---|
 | 1.1 | Set up email on the live site | Without it there are no invitations, password resets or dues notices. Each person needs a sign-in link you create by hand. This is server setup, not code. | S |
-| 1.2 | Run the tests before publishing the image | `image.yml` publishes every push to `main` without testing it. Include Postgres, because the live site uses it and local tests use SQLite. | S |
+| 1.2 | **Done.** Run the tests before publishing the image | A push to `main` is tested on Postgres first, and published only if everything passes. | S |
 | 1.3 | Invite all homeowners at once | Invitations are sent one person at a time. That doesn't work for 300 units. Send through the message queue so failures are retried. | M |
-| 1.4 | Tell staff when something is waiting | New payments, complaints, bookings and vehicle registrations only change a count on the dashboard. Nobody gets a message. | S |
+| 1.4 | **Done.** Tell staff when something is waiting | Staff who can handle a new payment, complaint, booking or vehicle get a message, with at most one email a day for each type. | S |
 | 1.5 | Alerts for the site and the worker | Billing and message failures are only written to the log. Alert when the site is down, the worker stops, or a billing run fails. | S |
 | 1.6 | Privacy notice and terms | The app stores names, phone numbers, contracts, vehicle papers and incident reports, but has no privacy page. Have someone who knows the Data Privacy Act (RA 10173) review the text. | S |
 | 1.7 | Two-step sign-in for the platform owner | That one password can reset any account in every association. | M |

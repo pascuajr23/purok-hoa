@@ -530,6 +530,45 @@ def fill(o, word):
     }
 
 
+class StaffMessages(Base):
+    def told(self, **kw):
+        return set(Notification.objects.filter(title__startswith="New ", **kw).values_list("user__role", flat=True))
+
+    def test_only_staff_who_can_deal_with_it_are_told(self):
+        court = Amenity.objects.create(org=self.a["org"], name="Court")
+        User.objects.filter(pk=self.a["cashier"].pk).update(access={"complaints": "manage"})
+        User.objects.filter(pk=self.a["guard"].pk).update(access={"vehicles": "manage"})  # still sees approved vehicles only
+        unit = {"unit": self.a["unit"].pk}
+        for key, data, roles in (
+            ("payments", {"amount": "500", "date": TODAY, "method": "gcash"}, {"admin", "officer"}),
+            ("complaints", {"subject": "Noise", "category": "other", "details": "Loud"}, {"admin", "officer", "cashier"}),
+            ("bookings", {"amenity": court.pk, "date": TODAY + timedelta(days=1), "start": "09:00", "end": "10:00"}, {"admin", "officer"}),
+            ("vehicles", {"plate": "ABC1234", "kind": "car", "make": "Vios"}, {"admin", "officer"}),
+        ):
+            self.go(self.a["resident"], f"/m/{key}/new/", {**unit, **data})
+            self.assertEqual(self.told(path__startswith=f"/m/{key}/"), roles, key)
+            self.assertEqual(self.go(self.a["officer"], Notification.objects.filter(path__startswith=f"/m/{key}/").first().path).status_code, 200)
+        self.assertFalse(Notification.objects.filter(org=self.b["org"]).exists())
+
+    def test_nothing_is_sent_when_nothing_waits(self):
+        User.objects.filter(pk=self.a["admin"].pk).update(is_active=False)
+        self.go(self.a["officer"], "/m/payments/new/", {"unit": self.a["unit"].pk, "amount": "500", "date": TODAY, "method": "cash", "status": "verified"})
+        self.go(self.a["cashier"], f"/collect/{self.a['unit'].pk}/", {"what": "pay", "amount": "300", "method": "cash"})
+        self.assertEqual(self.told(), set())
+        self.go(self.a["cashier"], f"/collect/{self.a['unit'].pk}/", {"what": "pay", "amount": "300", "method": "gcash", "reference": "123"})
+        self.assertEqual(self.told(), {"officer"})  # not the administrator whose access was removed
+
+    def test_one_email_a_day_for_each_type(self):
+        for subject in ("Noise", "Dogs"):
+            self.go(self.a["resident"], "/m/complaints/new/", {"unit": self.a["unit"].pk, "subject": subject, "category": "other", "details": "d"})
+        self.go(self.a["resident"], "/m/vehicles/new/", {"unit": self.a["unit"].pk, "plate": "ABC1234", "kind": "car", "make": "Vios"})
+        mine = Notification.objects.filter(user=self.a["officer"]).order_by("id")
+        self.assertEqual([n.email_state for n in mine], ["queued", "", "queued"])
+        Notification.objects.update(created_at=timezone.now() - timedelta(days=1))
+        self.go(self.a["resident"], "/m/complaints/new/", {"unit": self.a["unit"].pk, "subject": "Trash", "category": "other", "details": "d"})
+        self.assertEqual(mine.last().email_state, "queued")
+
+
 class ManyAssociations(Base):
     def test_nothing_of_another_association_can_be_seen_or_changed(self):
         fill(self.a, "ALPHAWORD")

@@ -11,7 +11,7 @@ from django.utils import timezone
 from . import billing
 from .forms import PayForm, VisitForm, module_form
 from .models import GatePass, Payment, Remittance, Resident, Unit, User, Vehicle, Visit, VisitorType
-from .modules import MODULES, allowed
+from .modules import MODULES, allowed, tell_staff
 from .notify import audit, notify
 from .pages import badge, day, form_json, moment, once, page, peso
 from .views import member
@@ -88,6 +88,7 @@ def collect_unit(request, pk):
             audit(request, f"Accepted {peso(p.amount)} ({p.get_method_display()}) from {unit}, {p.get_source_display().lower()}")
             notify(user.org, unit.residents.exclude(kind="household"), f"Payment received: {peso(p.amount)}",
                    f"{p.get_method_display()}, received by {user}. If you didn't make this payment, tell the HOA office.", f"/receipt/{p.pk}/")
+            tell_staff("payments", p)
             return f"/receipt/{p.pk}/"
 
         return redirect(once(request, save))

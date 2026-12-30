@@ -25,7 +25,7 @@ from .accounts import invite, send_access_link
 from .forms import ImportForm, SettingsForm, TeamForm, module_form
 from .models import (Amenity, Announcement, Bond, Booking, Charge, Complaint, Event, Expense, GatePass, Incident, Notification, Org, Payment, Poll,
                      Resident, Unit, User, Vehicle, Vote)
-from .modules import ABILITIES, LEVELS, MODULES, ROLE_ACCESS, access, allowed, sees_money
+from .modules import ABILITIES, LEVELS, MODULES, ROLE_ACCESS, access, allowed, sees_money, tell_staff
 from .notify import audit, notify
 from .pages import act, badge, cell, day, fingerprint, form_json, form_page, is_prefetch, moment, once, page, peso, stale, table_cell
 
@@ -215,6 +215,8 @@ def record_form(request, key, pk=None):
                 audit(request, f"{'Updated' if pk else 'Added'} {mod.singular} “{saved}”" + (f" ({', '.join(form.changed_data)})" if pk else ""))
                 if not pk and mod.after_create:
                     mod.after_create(saved, request)
+                if not pk:
+                    tell_staff(key, saved)
                 if pk and before != getattr(saved, "status", None) and hasattr(saved, "unit"):
                     status_changed(mod, saved)
                 return f"/m/{key}/{saved.pk}/"
