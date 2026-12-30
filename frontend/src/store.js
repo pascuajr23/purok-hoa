@@ -23,7 +23,9 @@ const local = (url) => {
   return u.pathname + u.search;
 };
 const here = () => location.pathname + location.search;
-const hashUrl = () => { const h = decodeURI(location.hash.slice(1)); return h.startsWith("/") ? h : ""; };
+const hashUrl = () => {
+  try { const h = decodeURI(location.hash.slice(1)); return h.startsWith("/") && !h.startsWith("//") ? h : ""; } catch { return ""; }
+};
 
 export function note(tags, text) {
   const id = ++noteId;

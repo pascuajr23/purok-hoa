@@ -28,7 +28,7 @@ export function Route({ stops, total, onHand }) {
 
 export function Pay({ title, sub, phone, balance, owes, items, pay, visit, visits, statement }) {
   const wrong = visit?.fields.some((f) => f.errors.length);
-  const [tab, setTab] = useState(wrong ? "visit" : "pay"), [method, setMethod] = useState("cash");
+  const [tab, setTab] = useState(wrong ? "visit" : "pay"), [method, setMethod] = useState(() => pay.fields.find((f) => f.name === "method")?.value || "cash");
   const shown = { ...pay, fields: pay.fields.map((f) => (f.name === "reference" ? { ...f, required: method !== "cash" } : f)) };
   return <><Head title={title} sub={sub}>{phone && <a className="btn quiet" href={`tel:${phone}`} target="_self">Call {phone}</a>}</Head>
     <div className="owed"><span>{owes ? "Total to pay" : "Nothing to pay"}</span><strong>{balance}</strong><a href={statement} data-side>Statement</a></div>

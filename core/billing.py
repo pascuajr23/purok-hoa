@@ -43,7 +43,7 @@ def unpaid(org, units=None):
     charges = defaultdict(list)
     for c in Charge.objects.filter(org=org, unit__in=owing):
         charges[c.unit_id].append(c)
-    paid = dict(Payment.objects.filter(unit__in=owing, status="verified").order_by().values_list("unit").annotate(Sum("amount")))
+    paid = dict(Payment.objects.filter(org=org, unit__in=owing, status="verified").order_by().values_list("unit").annotate(Sum("amount")))
     return {uid: [(c, left) for c, left in allocate(charges[uid], paid.get(uid, ZERO)) if left > 0] for uid in owing}
 
 

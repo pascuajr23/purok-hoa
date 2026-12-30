@@ -770,3 +770,18 @@ class DemoRequest(models.Model):
     def clean(self):
         if not self.pk and self.preferred_date and self.preferred_date < today():
             raise ValidationError({"preferred_date": "Pick today or a later date."})
+
+
+class JobStatus(models.Model):
+    """Last successful run of each background job, kept out of the cache so it can't be evicted."""
+
+    name = models.CharField(max_length=40, primary_key=True)
+    at = models.DateTimeField()
+
+
+class Throttle(models.Model):
+    """Atomic rate-limit counter, safe across concurrent threads and workers."""
+
+    key = models.CharField(max_length=240, primary_key=True)
+    count = models.PositiveIntegerField(default=0)
+    reset_at = models.DateTimeField(db_index=True)
