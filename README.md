@@ -24,7 +24,7 @@ One website for many homeowners associations. You create each one at `/platform/
 3. `docker compose pull && docker compose up -d`
 4. `docker compose exec web python manage.py createsuperuser`, then sign in at `https://yourdomain.com/platform/` to add associations, and to activate, extend or suspend associations and turn on SMS.
 
-Every push to `main` builds `ghcr.io/pascuajr23/purok-hoa:latest` on GitHub. To update the server: `git pull && docker compose pull && docker compose up -d`. To build on the server instead, use `docker compose up -d --build`.
+Every push to `main` runs the tests on Postgres and, if they pass, builds `ghcr.io/pascuajr23/purok-hoa:latest` on GitHub. To update the server: `git pull && docker compose pull && docker compose up -d`. To build on the server instead, use `docker compose up -d --build`.
 
 If nginx or another program already uses ports 80 and 443, remove the `caddy` service, publish port 8000 from `web` on 127.0.0.1, and proxy both names to it. Pass `Host`, and set `X-Forwarded-Proto` and `X-Forwarded-For`. You then need your own wildcard certificate.
 
